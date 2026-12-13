@@ -38,10 +38,9 @@ partial class GtkExtensions
 		Gio.File? choice;
 		try {
 			choice = await fileDialog.OpenAsync (parent);
-		} catch (GLib.GException) {
+		} catch (GLib.GException e) when (e.Matches (Gtk.DialogError.Dismissed)) {
+			// An error is thrown if the user dismisses the dialog.
 			// Docs: https://docs.gtk.org/gtk4/method.FileDialog.open_finish.html
-			// According to the documentation, an error is set if the user cancels
-			// TODO: filter by error code once gir.core allows for that
 			return null;
 		}
 
@@ -55,10 +54,9 @@ partial class GtkExtensions
 		Gio.ListModel? selection;
 		try {
 			selection = await fileDialog.OpenMultipleAsync (parent);
-		} catch (GLib.GException) {
+		} catch (GLib.GException e) when (e.Matches (Gtk.DialogError.Dismissed)) {
+			// An error is thrown if the user dismisses the dialog.
 			// Docs: https://docs.gtk.org/gtk4/method.FileDialog.open_multiple_finish.html
-			// According to the documentation, an error is set if the user cancels
-			// TODO: filter by error code once gir.core allows for that
 			return null;
 		}
 
@@ -69,8 +67,7 @@ partial class GtkExtensions
 		var result = new Gio.File[itemCount];
 		for (uint i = 0; i < itemCount; i++) {
 			nint g_ref = selection.GetItem (i);
-			Gio.FileHelper file = new (handle: g_ref, ownedRef: true);
-			result[i] = file;
+			result[i] = (Gio.FileHelper) GObject.Internal.InstanceWrapper.WrapHandle<Gio.FileHelper> (g_ref, ownedRef: true);
 		}
 		return result;
 	}
@@ -107,8 +104,8 @@ partial class GtkExtensions
 	/// </summary>
 	public static Gtk.ResponseType RunBlocking (this Gtk.NativeDialog dialog)
 	{
-		var response = Gtk.ResponseType.None;
-		var loop = GLib.MainLoop.New (null, false);
+		Gtk.ResponseType response = Gtk.ResponseType.None;
+		GLib.MainLoop loop = GLib.MainLoop.New (null, false);
 
 		if (!dialog.Modal)
 			dialog.Modal = true;
@@ -132,8 +129,8 @@ partial class GtkExtensions
 	/// </summary>
 	public static Gtk.ResponseType RunBlocking (this Gtk.Dialog dialog)
 	{
-		var response = Gtk.ResponseType.None;
-		var loop = GLib.MainLoop.New (null, false);
+		Gtk.ResponseType response = Gtk.ResponseType.None;
+		GLib.MainLoop loop = GLib.MainLoop.New (null, false);
 
 		if (!dialog.Modal)
 			dialog.Modal = true;
@@ -150,6 +147,24 @@ partial class GtkExtensions
 		loop.Run ();
 
 		return response;
+	}
+
+	public static Task<Gtk.ResponseType> RunAsync (this Gtk.NativeDialog dialog)
+	{
+		TaskCompletionSource<Gtk.ResponseType> completionSource = new ();
+
+		void ResponseCallback (
+			Gtk.NativeDialog sender,
+			Gtk.NativeDialog.ResponseSignalArgs args)
+		{
+			completionSource.SetResult ((Gtk.ResponseType) args.ResponseId);
+			dialog.OnResponse -= ResponseCallback;
+		}
+
+		dialog.OnResponse += ResponseCallback;
+		dialog.Show ();
+
+		return completionSource.Task;
 	}
 
 	// TODO-GTK4 (bindings) - replace with adw_message_dialog_choose() once adwaita 1.3 is available, like in v0.4 of gir.core
@@ -212,21 +227,4 @@ partial class GtkExtensions
 		this Gtk.Dialog dialog,
 		Gtk.ResponseType response
 	) => dialog.SetDefaultResponse ((int) response);
-
-	public static void SetColor (this Gtk.ColorChooserDialog dialog, Cairo.Color color)
-	{
-		dialog.SetRgba (new Gdk.RGBA {
-			Red = (float) color.R,
-			Blue = (float) color.B,
-			Green = (float) color.G,
-			Alpha = (float) color.A
-		});
-	}
-
-	// TODO-GTK4 (bindings) - structs are not generated (https://github.com/gircore/gir.core/issues/622)
-	public static void GetColor (this Gtk.ColorChooserDialog dialog, out Cairo.Color color)
-	{
-		ColorChooserGetRgba (dialog.Handle, out var gdk_color);
-		color = new Cairo.Color (gdk_color.Red, gdk_color.Green, gdk_color.Blue, gdk_color.Alpha);
-	}
 }

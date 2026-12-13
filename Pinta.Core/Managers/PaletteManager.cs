@@ -1,21 +1,21 @@
-// 
+//
 // PaletteManager.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -36,10 +36,13 @@ public interface IPaletteService
 {
 	Color PrimaryColor { get; set; }
 	Color SecondaryColor { get; set; }
+	Palette CurrentPalette { get; }
+	int MaxRecentlyUsedColor { get; }
+	ReadOnlyCollection<Color> RecentlyUsedColors { get; }
 	void SetColor (bool setPrimary, Color color, bool addToRecent = true);
-
-	public event EventHandler? PrimaryColorChanged;
-	public event EventHandler? SecondaryColorChanged;
+	event EventHandler? PrimaryColorChanged;
+	event EventHandler? SecondaryColorChanged;
+	event EventHandler? RecentColorsChanged;
 }
 
 public sealed class PaletteManager : IPaletteService
@@ -49,9 +52,6 @@ public sealed class PaletteManager : IPaletteService
 
 	private const int MAX_RECENT_COLORS = 10;
 	private const string PALETTE_FILE = "palette.txt";
-	private const string PRIMARY_COLOR_SETTINGS_KEY = "primary-color";
-	private const string SECONDARY_COLOR_SETTINGS_KEY = "secondary-color";
-	private const string RECENT_COLORS_SETTINGS_KEY = "recently-used-colors";
 
 	private readonly List<Color> recently_used;
 
@@ -69,41 +69,39 @@ public sealed class PaletteManager : IPaletteService
 		set => SetColor (false, value, true);
 	}
 
-	public Palette CurrentPalette { get; } = Palette.GetDefault ();
+	public Palette CurrentPalette { get; }
 
-	private readonly SettingsManager settings_manager;
-	private readonly PaletteFormatManager palette_format_manager;
+	private readonly ISettingsService settings;
+	private readonly PaletteFormatManager palette_formats;
 	public PaletteManager (
-		SettingsManager settingsManager,
-		PaletteFormatManager paletteFormatManager)
+		ISettingsService settings,
+		PaletteFormatManager paletteFormats)
 	{
 		List<Color> recentlyUsed = new (MAX_RECENT_COLORS);
 
 		recently_used = recentlyUsed;
 		RecentlyUsedColors = new ReadOnlyCollection<Color> (recentlyUsed);
 
-		settings_manager = settingsManager;
-		palette_format_manager = paletteFormatManager;
+		this.settings = settings;
+		this.palette_formats = paletteFormats;
 
-		PopulateSavedPalette (paletteFormatManager);
+		CurrentPalette = PaletteHelper.CreateDefault ();
+
+		// This depends on `palette_formats` and `CurrentPalette` having a value
+		// Can this call be moved out of this constructor?
+		PopulateSavedPalette (paletteFormats);
+
 		PopulateRecentlyUsedColors ();
 
-		settingsManager.SaveSettingsBeforeQuit += (_, _) => {
+		settings.SaveSettingsBeforeQuit += (_, _) => {
 			SaveCurrentPalette ();
 			SaveRecentlyUsedColors ();
 		};
 	}
 
-	public bool DoKeyPress (Gtk.EventControllerKey.KeyPressedSignalArgs args)
+	public void SwapColors ()
 	{
-		if (args.State.HasModifierKey () || args.GetKey ().ToUpper ().Value != Gdk.Constants.KEY_X)
-			return false;
-
-		Color temp = PrimaryColor;
-		PrimaryColor = SecondaryColor;
-		SecondaryColor = temp;
-
-		return true;
+		(SecondaryColor, PrimaryColor) = (PrimaryColor, SecondaryColor);
 	}
 
 	// This allows callers to bypass affecting the recently used list
@@ -151,34 +149,39 @@ public sealed class PaletteManager : IPaletteService
 
 	private void PopulateSavedPalette (PaletteFormatManager paletteFormats)
 	{
-		string palette_file = System.IO.Path.Combine (settings_manager.GetUserSettingsDirectory (), PALETTE_FILE);
-		if (System.IO.File.Exists (palette_file))
-			CurrentPalette.Load (paletteFormats, Gio.FileHelper.NewForPath (palette_file));
+		string paletteFile = System.IO.Path.Combine (settings.GetUserSettingsDirectory (), PALETTE_FILE);
+		if (!System.IO.File.Exists (paletteFile)) return;
+		CurrentPalette.Load (paletteFormats, Gio.FileHelper.NewForPath (paletteFile));
 	}
 
 	private void PopulateRecentlyUsedColors ()
 	{
 		// Primary / Secondary colors
-		string primary_color = settings_manager.GetSetting (PRIMARY_COLOR_SETTINGS_KEY, ColorBgra.Black.ToHexString ());
-		string secondary_color = settings_manager.GetSetting (SECONDARY_COLOR_SETTINGS_KEY, ColorBgra.White.ToHexString ());
+		string primaryColor = settings.GetSetting (SettingNames.PRIMARY_COLOR, string.Empty);
+		string secondaryColor = settings.GetSetting (SettingNames.SECONDARY_COLOR, string.Empty);
+
+#pragma warning disable CS0618 // Type or member is obsolete
 
 		SetColor (
-			true,
-			ColorBgra.TryParseHexString (primary_color, out var primary) ? primary.ToCairoColor () : new Color (0, 0, 0),
-			false);
+			setPrimary: true,
+			Color.ParseBgraHexString (primaryColor) ?? Color.Black,
+			addToRecent: false);
 
 		SetColor (
-			false,
-			ColorBgra.TryParseHexString (secondary_color, out var secondary) ? secondary.ToCairoColor () : new Color (1, 0, 0),
-			false);
+			setPrimary: false,
+			Color.ParseBgraHexString (secondaryColor) ?? Color.White,
+			addToRecent: false);
 
 		// Recently used palette
-		string saved_colors = settings_manager.GetSetting (RECENT_COLORS_SETTINGS_KEY, string.Empty);
+		string savedColors = settings.GetSetting (SettingNames.RECENT_COLORS, string.Empty);
 
-		foreach (string hex_color in saved_colors.Split (',')) {
-			if (ColorBgra.TryParseHexString (hex_color, out var color))
-				recently_used.Add (color.ToCairoColor ());
+		foreach (string hexColor in savedColors.Split (',')) {
+			Color? color = Color.ParseBgraHexString (hexColor);
+			if (color is not null)
+				recently_used.Add (color.Value);
 		}
+
+#pragma warning restore CS0618
 
 		// Fill in with default color if not enough saved
 		int more_colors = MAX_RECENT_COLORS - recently_used.Count;
@@ -189,21 +192,24 @@ public sealed class PaletteManager : IPaletteService
 
 	private void SaveCurrentPalette ()
 	{
-		string palette_file = System.IO.Path.Combine (settings_manager.GetUserSettingsDirectory (), PALETTE_FILE);
-		var palette_saver = palette_format_manager.Formats.FirstOrDefault (p => p.Extensions.Contains ("txt"))?.Saver;
+		string palette_file = System.IO.Path.Combine (settings.GetUserSettingsDirectory (), PALETTE_FILE);
+		var palette_saver = palette_formats.Formats.FirstOrDefault (p => p.Extensions.Contains ("txt"))?.Saver;
 		if (palette_saver is not null)
 			CurrentPalette.Save (Gio.FileHelper.NewForPath (palette_file), palette_saver);
 	}
 
 	private void SaveRecentlyUsedColors ()
 	{
+#pragma warning disable CS0618 // Type or member is obsolete
+
 		// Primary / Secondary colors
-		settings_manager.PutSetting (PRIMARY_COLOR_SETTINGS_KEY, PrimaryColor.ToColorBgra ().ToHexString ());
-		settings_manager.PutSetting (SECONDARY_COLOR_SETTINGS_KEY, SecondaryColor.ToColorBgra ().ToHexString ());
+		settings.PutSetting (SettingNames.PRIMARY_COLOR, Color.ToBgraHexString (PrimaryColor));
+		settings.PutSetting (SettingNames.SECONDARY_COLOR, Color.ToBgraHexString (SecondaryColor));
 
 		// Recently used palette
-		string colors = string.Join (",", recently_used.Select (c => c.ToColorBgra ().ToHexString ()));
-		settings_manager.PutSetting (RECENT_COLORS_SETTINGS_KEY, colors);
+		string colors = string.Join (",", recently_used.Select (Color.ToBgraHexString));
+		settings.PutSetting (SettingNames.RECENT_COLORS, colors);
+#pragma warning restore CS0618
 	}
 
 	private void OnPrimaryColorChanged ()

@@ -5,13 +5,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class OutlineObjectEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsStylizeOutline;
+	public override string Icon => Resources.Icons.EffectsStylizeOutline;
 
 	// Takes two passes, so must be multithreaded internally
 	public sealed override bool IsTileable => false;
@@ -24,21 +23,17 @@ public sealed class OutlineObjectEffect : BaseEffect
 
 	public OutlineObjectData Data => (OutlineObjectData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
 	private readonly IPaletteService palette;
 	private readonly ISystemService system;
-	private readonly IWorkspaceService workspace;
 	public OutlineObjectEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		palette = services.GetService<IPaletteService> ();
 		system = services.GetService<ISystemService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new OutlineObjectData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	protected override void Render (ImageSurface src, ImageSurface dest, RectangleI roi)
 	{
@@ -186,12 +181,12 @@ public sealed class OutlineObjectEffect : BaseEffect
 					ColorBgra color = primaryColor;
 
 					if (Data.ColorGradient)
-						color = ColorBgra.Blend (secondaryColor, primaryColor, highestAlpha);
+						color = ColorBgra.Lerp (secondaryColor, primaryColor, highestAlpha);
 
 					if (!Data.AlphaGradient && highestAlpha != 0)
 						highestAlpha = 255;
 
-					outlineRow[x] = color.NewAlpha (highestAlpha).ToPremultipliedAlpha ();
+					outlineRow[x] = color.NewAlpha (highestAlpha);
 				}
 				// Performs alpha blending
 				new UserBlendOps.NormalBlendOp ().Apply (outlineRow, destRow);
@@ -202,10 +197,12 @@ public sealed class OutlineObjectEffect : BaseEffect
 
 	public sealed class OutlineObjectData : EffectData
 	{
-		[Caption ("Radius"), MinimumValue (0), MaximumValue (100)]
+		[Caption ("Radius")]
+		[MinimumValue (0), MaximumValue (100)]
 		public int Radius { get; set; } = 6;
 
-		[Caption ("Tolerance"), MinimumValue (0), MaximumValue (255)]
+		[Caption ("Tolerance")]
+		[MinimumValue (0), MaximumValue (255)]
 		public int Tolerance { get; set; } = 20;
 
 		[Caption ("Alpha Gradient")]

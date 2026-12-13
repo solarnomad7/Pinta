@@ -9,9 +9,7 @@
 
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using Cairo;
-using GLib.Internal;
 using Pinta.Core;
 
 namespace Pinta.Effects;
@@ -25,11 +23,7 @@ public static class Warp
 		EdgeBehavior EdgeBehavior { get; }
 	}
 
-	public readonly record struct TransformData (double X, double Y);
-
-	public delegate TransformData TransformInverter (
-		Settings warpSettings,
-		TransformData transform);
+	public delegate PointD TransformInverter (Settings warpSettings, PointD transform);
 
 	public sealed record Settings (
 		PointD centerOffset,
@@ -40,8 +34,8 @@ public static class Warp
 		double defaultRadius,
 		double defaultRadius2);
 
-	private static bool IsOnSurface (this ImageSurface src, float u, float v)
-		=> (u >= 0 && u <= (src.Width - 1) && v >= 0 && v <= (src.Height - 1));
+	private static bool IsOnSurface (this ImageSurface source, float u, float v)
+		=> (u >= 0 && u <= (source.Width - 1) && v >= 0 && v <= (source.Height - 1));
 
 	public static Settings CreateSettings (
 		IEffectData warpData,
@@ -67,51 +61,57 @@ public static class Warp
 	public static ColorBgra GetPixelColor (
 		Settings settings,
 		TransformInverter transformInverter,
-		ImageSurface src,
+		ImageSurface source,
 		ColorBgra originalColor,
 		PixelOffset targetPixel)
 	{
 		PointD relative = new (
 			X: targetPixel.coordinates.X - settings.centerOffset.X,
 			Y: targetPixel.coordinates.Y - settings.centerOffset.Y);
+
 		Span<ColorBgra> samples = stackalloc ColorBgra[settings.antiAliasPoints.Count];
+
 		int sampleCount = 0;
+
 		for (int p = 0; p < settings.antiAliasPoints.Count; ++p) {
 
-			TransformData initialTd = new (
+			PointD initialTd = new (
 				X: relative.X + settings.antiAliasPoints[p].X,
 				Y: relative.Y - settings.antiAliasPoints[p].Y);
 
-			TransformData td = transformInverter (settings, initialTd);
+			PointD td = transformInverter (settings, initialTd);
 
 			PointF preliminarySample = new (
-				x: (float) (td.X + settings.centerOffset.X),
-				y: (float) (td.Y + settings.centerOffset.Y));
+				X: (float) (td.X + settings.centerOffset.X),
+				Y: (float) (td.Y + settings.centerOffset.Y));
 
 			samples[sampleCount] = GetSample (
 				settings,
-				src,
+				source,
 				originalColor,
 				preliminarySample);
 
 			++sampleCount;
 		}
-		return ColorBgra.Blend (samples[..sampleCount]);
+
+		return ColorBgra.Blend (
+			colors: samples[..sampleCount],
+			fallback: ColorBgra.Transparent);
 	}
 
 	private static ColorBgra GetSample (
 		Settings settings,
-		ImageSurface src,
+		ImageSurface source,
 		ColorBgra originalColor,
 		PointF preliminarySample)
 	{
-		if (src.IsOnSurface (preliminarySample.X, preliminarySample.Y))
-			return src.GetBilinearSample (preliminarySample.X, preliminarySample.Y);
+		if (source.IsOnSurface (preliminarySample.X, preliminarySample.Y))
+			return source.GetBilinearSample (preliminarySample.X, preliminarySample.Y);
 
 		return settings.edgeBehavior switch {
-			EdgeBehavior.Clamp => src.GetBilinearSampleClamped (preliminarySample.X, preliminarySample.Y),
-			EdgeBehavior.Wrap => src.GetBilinearSampleWrapped (preliminarySample.X, preliminarySample.Y),
-			EdgeBehavior.Reflect => src.GetBilinearSampleReflected (preliminarySample.X, preliminarySample.Y),
+			EdgeBehavior.Clamp => source.GetBilinearSampleClamped (preliminarySample.X, preliminarySample.Y),
+			EdgeBehavior.Wrap => source.GetBilinearSampleWrapped (preliminarySample.X, preliminarySample.Y),
+			EdgeBehavior.Reflect => source.GetBilinearSampleReflected (preliminarySample.X, preliminarySample.Y),
 			EdgeBehavior.Primary => settings.primaryColor,
 			EdgeBehavior.Secondary => settings.secondaryColor,
 			EdgeBehavior.Transparent => ColorBgra.Transparent,

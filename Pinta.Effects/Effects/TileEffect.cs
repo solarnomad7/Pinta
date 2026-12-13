@@ -13,7 +13,6 @@ using System.ComponentModel;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -37,19 +36,15 @@ public sealed class TileEffect : BaseEffect
 	public TileData Data
 		=> (TileData) EffectData!;
 
-	private readonly IChromeService chrome;
 	private readonly IPaletteService palette;
-	private readonly IWorkspaceService workspace;
 	public TileEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		palette = services.GetService<IPaletteService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new TileData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	private sealed record TileSettings (
 		Size size,
@@ -119,10 +114,7 @@ public sealed class TileEffect : BaseEffect
 		return result;
 	}
 
-	protected override void Render (
-		ImageSurface source,
-		ImageSurface destination,
-		RectangleI roi)
+	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
 	{
 		TileSettings settings = CreateSettings (source);
 		ReadOnlySpan<ColorBgra> sourceData = source.GetReadOnlyPixelData ();
@@ -142,12 +134,12 @@ public sealed class TileEffect : BaseEffect
 		ReadOnlySpan<ColorBgra> sourceData,
 		PixelOffset pixel)
 	{
-		Span<ColorBgra> samples = stackalloc ColorBgra[settings.antiAliasPoints.Count];
-
 		ColorBgra original = sourceData[pixel.memoryOffset];
 
 		float i = pixel.coordinates.X - settings.halfWidth;
 		float j = pixel.coordinates.Y - settings.halfHeight;
+
+		ColorBgra.Blender aggregate = new ();
 
 		for (int p = 0; p < settings.antiAliasPoints.Count; ++p) {
 
@@ -177,7 +169,7 @@ public sealed class TileEffect : BaseEffect
 			float preliminaryX = settings.halfWidth + finalU;
 			float preliminaryY = settings.halfHeight + finalV;
 
-			samples[p] = GetSample (
+			aggregate += GetSample (
 				settings,
 				source,
 				sourceData,
@@ -186,7 +178,7 @@ public sealed class TileEffect : BaseEffect
 				preliminaryY);
 		}
 
-		return ColorBgra.Blend (samples);
+		return aggregate.Blend ();
 	}
 
 	private ColorBgra GetSample (
@@ -223,13 +215,16 @@ public sealed class TileEffect : BaseEffect
 
 	public sealed class TileData : EffectData
 	{
-		[Caption ("Rotation"), MinimumValue (-45), MaximumValue (45)]
+		[Caption ("Rotation")]
+		[MinimumValue (-45), MaximumValue (45)]
 		public DegreesAngle Rotation { get; set; } = new (30);
 
-		[Caption ("Tile Size"), MinimumValue (2), MaximumValue (200)]
+		[Caption ("Tile Size")]
+		[MinimumValue (2), MaximumValue (200)]
 		public int TileSize { get; set; } = 40;
 
-		[Caption ("Intensity"), MinimumValue (-20), MaximumValue (20)]
+		[Caption ("Intensity")]
+		[MinimumValue (-20), MaximumValue (20)]
 		public int Intensity { get; set; } = 8;
 
 		[Caption ("Tile Type")]

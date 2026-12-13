@@ -11,7 +11,6 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -29,17 +28,13 @@ public sealed class SharpenEffect : BaseEffect
 
 	public SharpenData Data => (SharpenData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-	public SharpenEffect (IServiceProvider services)
+	public SharpenEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new SharpenData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
 	{
@@ -55,7 +50,8 @@ public sealed class SharpenEffect : BaseEffect
 
 public sealed class SharpenData : EffectData
 {
-	[Caption ("Amount"), MinimumValue (1), MaximumValue (20)]
+	[Caption ("Amount")]
+	[MinimumValue (1), MaximumValue (20)]
 	public int Amount { get; set; } = 2;
 }
 

@@ -2,17 +2,35 @@ using System;
 
 namespace Pinta.Core;
 
-public readonly struct RadiansAngle
+public interface IAngle<TAngle> where TAngle : IAngle<TAngle>
 {
-	public const double MAX_RADIANS = Math.PI * 2;
+	static abstract double FullTurn { get; }
+	static abstract bool operator == (TAngle a, TAngle b);
+	static abstract bool operator != (TAngle a, TAngle b);
+	static abstract TAngle operator + (TAngle a, TAngle b);
+	static abstract TAngle operator - (TAngle a, TAngle b);
+}
+
+public readonly struct RadiansAngle : IAngle<RadiansAngle>, IEquatable<RadiansAngle>
+{
+	public static double FullTurn => Math.PI * 2;
+
+	/// <remarks>The value can only be in the range [0, <see cref="FullTurn" />)</remarks>
 	public readonly double Radians { get; }
 
+	/// <remarks>
+	/// <paramref name="radians"/> is wrapped around to be within the allowable
+	/// range of the <see cref="Radians"/> property
+	/// </remarks>
 	public RadiansAngle (double radians)
 	{
+		if (!double.IsFinite (radians))
+			throw new ArgumentOutOfRangeException (nameof (radians), "Angle must be a finite number");
+
 		Radians = radians switch {
 			0 => 0,
-			>= 0 => radians % MAX_RADIANS,
-			_ => (MAX_RADIANS + (radians % MAX_RADIANS)) % MAX_RADIANS
+			>= 0 => radians % FullTurn,
+			_ => (FullTurn + (radians % FullTurn)) % FullTurn
 		};
 	}
 
@@ -26,27 +44,36 @@ public readonly struct RadiansAngle
 	public static RadiansAngle operator - (RadiansAngle a, RadiansAngle b) => new (a.Radians - b.Radians);
 	public static bool operator == (RadiansAngle a, RadiansAngle b) => a.Equals (b);
 	public static bool operator != (RadiansAngle a, RadiansAngle b) => !a.Equals (b);
-	public static bool operator > (RadiansAngle a, RadiansAngle b) => a.Radians > b.Radians;
-	public static bool operator < (RadiansAngle a, RadiansAngle b) => a.Radians < b.Radians;
 	public override readonly int GetHashCode () => Radians.GetHashCode ();
-	public override readonly bool Equals (object? obj)
-	{
-		if (obj is not RadiansAngle other) return false;
-		return Radians == other.Radians;
-	}
+
+	public override readonly bool Equals (object? @object)
+		=> @object is RadiansAngle other && Equals (other);
+
+	public readonly bool Equals (RadiansAngle other)
+		=> Radians == other.Radians;
 }
 
-public readonly struct DegreesAngle
+public readonly struct DegreesAngle : IAngle<DegreesAngle>, IEquatable<DegreesAngle>
 {
-	public const double MAX_DEGREES = 360;
+	public static double FullTurn => 360;
+
+
+	/// <remarks>The value can only be in the range [0, <see cref="FullTurn" />)</remarks>
 	public readonly double Degrees { get; }
 
+	/// <remarks>
+	/// <paramref name="degrees"/> is wrapped around to be within the allowable
+	/// range of the <see cref="Degrees"/> property
+	/// </remarks>
 	public DegreesAngle (double degrees)
 	{
+		if (!double.IsFinite (degrees))
+			throw new ArgumentOutOfRangeException (nameof (degrees), "Angle must be a finite number");
+
 		Degrees = degrees switch {
 			0 => 0,
-			>= 0 => degrees % MAX_DEGREES,
-			_ => (MAX_DEGREES + (degrees % MAX_DEGREES)) % MAX_DEGREES
+			>= 0 => degrees % FullTurn,
+			_ => (FullTurn + (degrees % FullTurn)) % FullTurn
 		};
 	}
 
@@ -60,27 +87,35 @@ public readonly struct DegreesAngle
 	public static DegreesAngle operator - (DegreesAngle a, DegreesAngle b) => new (a.Degrees - b.Degrees);
 	public static bool operator == (DegreesAngle a, DegreesAngle b) => a.Equals (b);
 	public static bool operator != (DegreesAngle a, DegreesAngle b) => !a.Equals (b);
-	public static bool operator > (DegreesAngle a, DegreesAngle b) => a.Degrees > b.Degrees;
-	public static bool operator < (DegreesAngle a, DegreesAngle b) => a.Degrees < b.Degrees;
 	public override readonly int GetHashCode () => Degrees.GetHashCode ();
-	public override readonly bool Equals (object? obj)
-	{
-		if (obj is not DegreesAngle other) return false;
-		return Degrees == other.Degrees;
-	}
+
+	public override readonly bool Equals (object? @object)
+		=> @object is DegreesAngle other && Equals (other);
+
+	public readonly bool Equals (DegreesAngle other)
+		=> Degrees == other.Degrees;
 }
 
-public readonly struct RevolutionsAngle
+public readonly struct RevolutionsAngle : IAngle<RevolutionsAngle>, IEquatable<RevolutionsAngle>
 {
-	public const double MAX_REVOLUTIONS = 1;
+	public static double FullTurn => 1;
+
+	/// <remarks>The value can only be in the range [0, <see cref="FullTurn" />)</remarks>
 	public readonly double Revolutions { get; }
 
+	/// <remarks>
+	/// <paramref name="revolutions"/> is wrapped around to be within the allowable
+	/// range of the <see cref="Revolutions"/> property
+	/// </remarks>
 	public RevolutionsAngle (double revolutions)
 	{
+		if (!double.IsFinite (revolutions))
+			throw new ArgumentOutOfRangeException (nameof (revolutions), "Angle must be a finite number");
+
 		Revolutions = revolutions switch {
 			0 => 0,
-			>= 0 => revolutions % MAX_REVOLUTIONS,
-			_ => (MAX_REVOLUTIONS + (revolutions % MAX_REVOLUTIONS)) % MAX_REVOLUTIONS
+			>= 0 => revolutions % FullTurn,
+			_ => (FullTurn + (revolutions % FullTurn)) % FullTurn
 		};
 	}
 
@@ -92,14 +127,13 @@ public readonly struct RevolutionsAngle
 
 	public static RevolutionsAngle operator + (RevolutionsAngle a, RevolutionsAngle b) => new (a.Revolutions + b.Revolutions);
 	public static RevolutionsAngle operator - (RevolutionsAngle a, RevolutionsAngle b) => new (a.Revolutions - b.Revolutions);
-	public static bool operator == (RevolutionsAngle a, RevolutionsAngle b) => a.Revolutions == b.Revolutions;
-	public static bool operator != (RevolutionsAngle a, RevolutionsAngle b) => a.Revolutions != b.Revolutions;
-	public static bool operator > (RevolutionsAngle a, RevolutionsAngle b) => a.Revolutions > b.Revolutions;
-	public static bool operator < (RevolutionsAngle a, RevolutionsAngle b) => a.Revolutions < b.Revolutions;
+	public static bool operator == (RevolutionsAngle a, RevolutionsAngle b) => a.Equals (b);
+	public static bool operator != (RevolutionsAngle a, RevolutionsAngle b) => !a.Equals (b);
 	public override readonly int GetHashCode () => Revolutions.GetHashCode ();
-	public override readonly bool Equals (object? obj)
-	{
-		if (obj is not RevolutionsAngle other) return false;
-		return Revolutions == other.Revolutions;
-	}
+
+	public override readonly bool Equals (object? @object)
+		=> @object is RevolutionsAngle other && Equals (other);
+
+	public readonly bool Equals (RevolutionsAngle other)
+		=> Revolutions == other.Revolutions;
 }

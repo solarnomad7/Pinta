@@ -68,35 +68,28 @@ public sealed class RoundedLineEditEngine : BaseEditEngine
 		}
 	}
 
-	private static string RADIUS_SETTING (string prefix) => $"{prefix}-radius";
-
 	public override void OnSaveSettings (ISettingsService settings, string toolPrefix)
 	{
 		base.OnSaveSettings (settings, toolPrefix);
 		if (radius is not null)
-			settings.PutSetting (RADIUS_SETTING (toolPrefix), (int) radius.Value);
+			settings.PutSetting (SettingNames.Radius (toolPrefix), (int) radius.Value);
 	}
 
-	public override void HandleBuildToolBar (
-		Gtk.Box tb,
-		ISettingsService settings,
-		string toolPrefix)
+	protected override void BuildShapeToolBar (Gtk.Box tb, ISettingsService settings, string toolPrefix)
 	{
-		base.HandleBuildToolBar (tb, settings, toolPrefix);
-
 		radius_sep ??= GtkExtensions.CreateToolBarSeparator ();
 
 		tb.Append (radius_sep);
 
 		if (radius_label == null) {
 			var radiusText = Translations.GetString ("Radius");
-			radius_label = Gtk.Label.New ($"  {radiusText}: ");
+			radius_label = Gtk.Label.New ($"{radiusText}: ");
 		}
 
 		tb.Append (radius_label);
 
 		if (radius == null) {
-			radius = GtkExtensions.CreateToolBarSpinButton (0, 1e5, 1, settings.GetSetting (RADIUS_SETTING (toolPrefix), 20));
+			radius = GtkExtensions.CreateToolBarSpinButton (0, 1e5, 1, settings.GetSetting (SettingNames.Radius (toolPrefix), 20));
 
 			radius.OnValueChanged += (o, e) => {
 				//Go through the Get/Set routine.
@@ -105,6 +98,8 @@ public sealed class RoundedLineEditEngine : BaseEditEngine
 		}
 
 		tb.Append (radius);
+
+		base.BuildShapeToolBar (tb, settings, toolPrefix);
 	}
 
 	private readonly IWorkspaceService workspace;

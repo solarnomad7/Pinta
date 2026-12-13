@@ -11,13 +11,12 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class PixelateEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsDistortPixelate;
+	public override string Icon => Resources.Icons.EffectsDistortPixelate;
 
 	public sealed override bool IsTileable => true;
 
@@ -29,17 +28,13 @@ public sealed class PixelateEffect : BaseEffect
 
 	public override string EffectMenuCategory => Translations.GetString ("Distort");
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-	public PixelateEffect (IServiceProvider services)
+	public PixelateEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new PixelateData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	#region Algorithm Code Ported From PDN
 	private static ColorBgra ComputeCellColor (
@@ -56,18 +51,16 @@ public sealed class PixelateEffect : BaseEffect
 		int bottom = cell.Bottom;
 		int top = cell.Top;
 
-		ColorBgra colorTopLeft = src_data[top * srcBounds.Width + left].ToStraightAlpha ();
-		ColorBgra colorTopRight = src_data[top * srcBounds.Width + right].ToStraightAlpha ();
-		ColorBgra colorBottomLeft = src_data[bottom * srcBounds.Width + left].ToStraightAlpha ();
-		ColorBgra colorBottomRight = src_data[bottom * srcBounds.Width + right].ToStraightAlpha ();
+		ColorBgra colorTopLeft = src_data[top * srcBounds.Width + left];
+		ColorBgra colorTopRight = src_data[top * srcBounds.Width + right];
+		ColorBgra colorBottomLeft = src_data[bottom * srcBounds.Width + left];
+		ColorBgra colorBottomRight = src_data[bottom * srcBounds.Width + right];
 
-		ColorBgra c = ColorBgra.BlendColors4W16IP (
+		return ColorBgra.BlendColors4W16IP (
 			colorTopLeft, 16384,
 			colorTopRight, 16384,
 			colorBottomLeft, 16384,
 			colorBottomRight, 16384);
-
-		return c.ToPremultipliedAlpha ();
 	}
 
 	private static RectangleI GetCellBox (int x, int y, int cellSize)
@@ -121,6 +114,7 @@ public sealed class PixelateEffect : BaseEffect
 
 public sealed class PixelateData : EffectData
 {
-	[Caption ("Cell Size"), MinimumValue (1), MaximumValue (100)]
+	[Caption ("Cell Size")]
+	[MinimumValue (1), MaximumValue (100)]
 	public int CellSize { get; set; } = 2;
 }

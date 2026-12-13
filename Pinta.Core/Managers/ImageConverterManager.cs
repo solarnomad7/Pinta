@@ -40,7 +40,7 @@ public sealed class ImageConverterManager
 		settings_manager = settingsManager;
 	}
 
-	private readonly List<FormatDescriptor> formats = GetInitialFormats ().ToList ();
+	private readonly List<FormatDescriptor> formats = [.. GetInitialFormats ()];
 
 	private static IEnumerable<FormatDescriptor> GetInitialFormats ()
 	{
@@ -65,7 +65,7 @@ public sealed class ImageConverterManager
 			displayPrefix: "Netpbm Portable Pixmap",
 			extensions: ["ppm", "PPM"],
 			mimes: ["image/x-portable-pixmap"], // Not official, but conventional
-			importer: null,
+			importer: netpbmPortablePixmap,
 			exporter: netpbmPortablePixmap,
 			supportsLayers: false
 		);
@@ -121,7 +121,7 @@ public sealed class ImageConverterManager
 	/// </summary>
 	public void UnregisterFormatByExtension (string extension)
 	{
-		var normalized = NormalizeExtension (extension);
+		string normalized = NormalizeExtension (extension);
 		formats.RemoveAll (f => f.Extensions.Contains (normalized));
 	}
 
@@ -131,7 +131,7 @@ public sealed class ImageConverterManager
 	/// </summary>
 	public FormatDescriptor GetDefaultSaveFormat ()
 	{
-		string extension = settings_manager.GetSetting<string> ("default-image-type", "jpeg");
+		string extension = settings_manager.GetSetting<string> (SettingNames.DEFAULT_IMAGE_TYPE, "jpeg");
 
 		FormatDescriptor? fd = GetFormatByExtension (extension);
 
@@ -141,7 +141,7 @@ public sealed class ImageConverterManager
 
 		// Return any format we have
 		foreach (var f in Formats)
-			if (!f.IsReadOnly ())
+			if (f.IsExportAvailable ())
 				return f;
 
 		// We don't have any formats
@@ -184,7 +184,7 @@ public sealed class ImageConverterManager
 	public void SetDefaultFormat (string extension)
 	{
 		string normalized = NormalizeExtension (extension);
-		settings_manager.PutSetting ("default-image-type", normalized);
+		settings_manager.PutSetting (SettingNames.DEFAULT_IMAGE_TYPE, normalized);
 	}
 
 	/// <summary>

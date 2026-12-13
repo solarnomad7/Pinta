@@ -25,40 +25,38 @@
 // THE SOFTWARE.
 
 using System;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading.Tasks;
+using Adw;
 using Cairo;
 using Pinta.Core;
 
 namespace Pinta.Gui.Widgets;
 
-public sealed class StatusBarColorPaletteWidget : Gtk.DrawingArea
+[GObject.Subclass<Gtk.DrawingArea>]
+public sealed partial class StatusBarColorPaletteWidget
 {
-	private static ColorPickerDialog? active_color_picker;
+	private static bool color_picker_active = false;
 
 	private readonly RectangleD primary_rect = new (4, 3, 24, 24);
 	private readonly RectangleD secondary_rect = new (17, 16, 24, 24);
 	private readonly RectangleD swap_rect = new (27, 2, 15, 15);
 	private readonly RectangleD reset_rect = new (2, 27, 15, 15);
 
+	private IChromeService chrome = null!; // NRT - set by factory method
+	private IPaletteService palette = null!;
+	private ISystemService system = null!;
+
 	private RectangleD palette_rect;
 	private RectangleD recent_palette_rect;
 
-	public const int PALETTE_ROWS = 2;
-	public const int SWATCH_SIZE = 19;
-	public const int WIDGET_HEIGHT = 42;
-	public const int PALETTE_MARGIN = 10;
-
-	public StatusBarColorPaletteWidget ()
+	partial void Initialize ()
 	{
 		HasTooltip = true;
 		OnQueryTooltip += HandleQueryTooltip;
 
-		PintaCore.Palette.PrimaryColorChanged += new EventHandler (Palette_ColorChanged);
-		PintaCore.Palette.SecondaryColorChanged += new EventHandler (Palette_ColorChanged);
-		PintaCore.Palette.RecentColorsChanged += new EventHandler (Palette_ColorChanged);
-		PintaCore.Palette.CurrentPalette.PaletteChanged += new EventHandler (Palette_ColorChanged);
-
-		HeightRequest = WIDGET_HEIGHT;
+		HeightRequest = PaletteWidget.WIDGET_HEIGHT;
 
 		OnResize += (_, e) => HandleSizeAllocated (e);
 		SetDrawFunc ((area, context, width, height) => Draw (context));
@@ -67,67 +65,124 @@ public sealed class StatusBarColorPaletteWidget : Gtk.DrawingArea
 		Gtk.GestureClick click_gesture = Gtk.GestureClick.New ();
 		click_gesture.SetButton (0); // Listen for all mouse buttons.
 		click_gesture.OnReleased += (_, e) => {
-			HandleClick (new PointD (e.X, e.Y), click_gesture.GetCurrentButton ());
+			HandleClick (new PointD (e.X, e.Y), click_gesture.GetCurrentButton (), click_gesture.GetCurrentEventState ());
 			click_gesture.SetState (Gtk.EventSequenceState.Claimed);
 		};
 		AddController (click_gesture);
 	}
 
-	private void HandleClick (PointD point, uint button)
+	private void Configure (IChromeService chrome, IPaletteService palette, ISystemService system)
+	{
+		this.chrome = chrome;
+		this.palette = palette;
+		this.system = system;
+
+		palette.PrimaryColorChanged += new EventHandler (Palette_ColorChanged);
+		palette.SecondaryColorChanged += new EventHandler (Palette_ColorChanged);
+		palette.RecentColorsChanged += new EventHandler (Palette_ColorChanged);
+		palette.CurrentPalette.PaletteChanged += new EventHandler (Palette_ColorChanged);
+	}
+
+	public static StatusBarColorPaletteWidget New (IChromeService chrome, IPaletteService palette, ISystemService system)
+	{
+		StatusBarColorPaletteWidget widget = NewWithProperties ([]);
+		widget.Configure (chrome, palette, system);
+		return widget;
+	}
+
+	private async void HandleClick (PointD point, uint button, Gdk.ModifierType state)
 	{
 		var element = GetElementAtPoint (point);
+
 		switch (element) {
+
 			case WidgetElement.PrimaryColor:
-				RunColorPicker (0);
-				break;
 			case WidgetElement.SecondaryColor:
-				RunColorPicker (1);
+
+				if (color_picker_active)
+					break;
+
+				color_picker_active = true;
+
+				try {
+					bool primarySelected = element switch {
+						WidgetElement.PrimaryColor => true,
+						WidgetElement.SecondaryColor => false,
+						_ => throw new UnreachableException ()
+					};
+
+					PaletteColors? choices = await RunColorPicker (primarySelected);
+
+					if (choices is null)
+						break;
+
+					if (palette.PrimaryColor != choices.Primary)
+						palette.PrimaryColor = choices.Primary;
+
+					if (palette.SecondaryColor != choices.Secondary)
+						palette.SecondaryColor = choices.Secondary;
+				} finally {
+					color_picker_active = false;
+				}
+
 				break;
+
 			case WidgetElement.SwapColors:
-				var temp = PintaCore.Palette.PrimaryColor;
+
+				Color temp = palette.PrimaryColor;
 
 				// Swapping should not trigger adding colors to recently used palette
-				PintaCore.Palette.SetColor (true, PintaCore.Palette.SecondaryColor, false);
-				PintaCore.Palette.SetColor (false, temp, false);
+				palette.SetColor (true, palette.SecondaryColor, false);
+				palette.SetColor (false, temp, false);
 
 				break;
+
 			case WidgetElement.ResetColors:
-				PintaCore.Palette.PrimaryColor = new Color (0, 0, 0);
-				PintaCore.Palette.SecondaryColor = new Color (1, 1, 1);
+
+				palette.PrimaryColor = new Color (0, 0, 0);
+				palette.SecondaryColor = new Color (1, 1, 1);
 
 				break;
+
 			case WidgetElement.Palette:
 
-				var index = GetSwatchAtLocation (point, palette_rect);
+				int index = PaletteWidget.GetSwatchAtLocation (palette, point, palette_rect);
 
 				if (index < 0)
 					break;
 
-				if (button == GtkExtensions.MouseRightButton) {
-					PintaCore.Palette.SecondaryColor = PintaCore.Palette.CurrentPalette[index];
-				} else if (button == GtkExtensions.MouseLeftButton) {
-					PintaCore.Palette.PrimaryColor = PintaCore.Palette.CurrentPalette[index];
-				} else {
-					var color = GetUserChosenColor ([PintaCore.Palette.CurrentPalette[index]], 0, Translations.GetString ("Choose Palette Color"))?[0];
-					if (color != null)
-						PintaCore.Palette.CurrentPalette[index] = color.Value;
+				bool isCtrlPressed = state.IsControlPressed ();
+				if (button == GtkExtensions.MOUSE_RIGHT_BUTTON) {
+					palette.SecondaryColor = palette.CurrentPalette.Colors[index];
+				} else if (button == GtkExtensions.MOUSE_LEFT_BUTTON && !isCtrlPressed) {
+					palette.PrimaryColor = palette.CurrentPalette.Colors[index];
+				} else if (button == GtkExtensions.MOUSE_MIDDLE_BUTTON ||
+					   (button == GtkExtensions.MOUSE_LEFT_BUTTON && isCtrlPressed)) {
+					SingleColor pick = new (palette.CurrentPalette.Colors[index]);
+					var colors = await GetUserChosenColor (
+						pick,
+						Translations.GetString ("Choose Palette Color"));
+
+					if (colors != null)
+						palette.CurrentPalette.SetColor (index, colors.Color);
 				}
 
 				break;
+
 			case WidgetElement.RecentColorsPalette:
 
-				var recent_index = GetSwatchAtLocation (point, recent_palette_rect, true);
+				int recent_index = PaletteWidget.GetSwatchAtLocation (palette, point, recent_palette_rect, true);
 
 				if (recent_index < 0)
 					break;
 
-				var recentColor = PintaCore.Palette.RecentlyUsedColors.ElementAt (recent_index);
-				if (button == GtkExtensions.MouseRightButton) {
-					PintaCore.Palette.SetColor (false, recentColor, false);
-				} else if (button == GtkExtensions.MouseLeftButton) {
-					PintaCore.Palette.SetColor (true, recentColor, false);
-				}
+				Color recentColor = palette.RecentlyUsedColors.ElementAt (recent_index);
 
+				if (button == GtkExtensions.MOUSE_RIGHT_BUTTON) {
+					palette.SetColor (false, recentColor, false);
+				} else if (button == GtkExtensions.MOUSE_LEFT_BUTTON) {
+					palette.SetColor (true, recentColor, false);
+				}
 
 				break;
 		}
@@ -135,68 +190,110 @@ public sealed class StatusBarColorPaletteWidget : Gtk.DrawingArea
 
 	private void Draw (Context g)
 	{
+		const int TILE_SIZE = 16;
+		using Pattern checkeredPattern =
+			CairoExtensions.CreateTransparentBackgroundPattern (TILE_SIZE);
+
 		// Draw Secondary color swatch
-		g.FillRectangle (secondary_rect, PintaCore.Palette.SecondaryColor);
+
+		if (palette.SecondaryColor.A < 1)
+			g.FillRectangle (secondary_rect, checkeredPattern);
+
+		g.FillRectangle (secondary_rect, palette.SecondaryColor);
 		g.DrawRectangle (new RectangleD (secondary_rect.X + 1, secondary_rect.Y + 1, secondary_rect.Width - 2, secondary_rect.Height - 2), new Color (1, 1, 1), 1);
 		g.DrawRectangle (secondary_rect, new Color (0, 0, 0), 1);
 
 		// Draw Primary color swatch
-		g.FillRectangle (primary_rect, PintaCore.Palette.PrimaryColor);
+
+		if (palette.PrimaryColor.A < 1)
+			g.FillRectangle (primary_rect, checkeredPattern);
+
+		g.FillRectangle (primary_rect, palette.PrimaryColor);
 		g.DrawRectangle (new RectangleD (primary_rect.X + 1, primary_rect.Y + 1, primary_rect.Width - 2, primary_rect.Height - 2), new Color (1, 1, 1), 1);
 		g.DrawRectangle (primary_rect, new Color (0, 0, 0), 1);
 
 		// Draw the swap icon.
-		GetStyleContext ().GetColor (out var fg_color);
-		DrawSwapIcon (g, fg_color);
+		GetStyleContext ().GetColor (out Gdk.RGBA fg_color);
+		Cairo.Color cairo_fg_color = fg_color.ToCairoColor ();
+		DrawSwapIcon (g, cairo_fg_color);
 
 		// Draw the reset icon.
 		double square_size = 0.6 * reset_rect.Width;
-		g.DrawRectangle (new RectangleD (reset_rect.Location (), square_size, square_size), fg_color, 1);
-		g.FillRectangle (new RectangleD (reset_rect.Right - square_size, reset_rect.Bottom - square_size, square_size, square_size), fg_color);
+		g.DrawRectangle (new RectangleD (reset_rect.Location (), square_size, square_size), cairo_fg_color, 1);
+		g.FillRectangle (new RectangleD (reset_rect.Right - square_size, reset_rect.Bottom - square_size, square_size, square_size), cairo_fg_color);
 
 		// Draw recently used color swatches
-		var recent = PintaCore.Palette.RecentlyUsedColors;
+		var recent = palette.RecentlyUsedColors;
 
-		for (int i = 0; i < recent.Count; i++)
-			g.FillRectangle (GetSwatchBounds (i, recent_palette_rect, true), recent.ElementAt (i));
+		for (int i = 0; i < recent.Count; i++) {
+
+			RectangleD swatchBounds = PaletteWidget.GetSwatchBounds (palette, i, recent_palette_rect, true);
+			Color recentColor = recent.ElementAt (i);
+
+			if (recentColor.A < 1) // Only draw checkered pattern if there is transparency
+				g.FillRectangle (swatchBounds, checkeredPattern);
+
+			g.FillRectangle (swatchBounds, recentColor);
+		}
 
 		// Draw color swatches
-		var palette = PintaCore.Palette.CurrentPalette;
+		var currentPalette = palette.CurrentPalette;
 
-		for (int i = 0; i < palette.Count; i++)
-			g.FillRectangle (GetSwatchBounds (i, palette_rect), palette[i]);
+		for (int i = 0; i < currentPalette.Colors.Count; i++) {
+
+			RectangleD swatchBounds = PaletteWidget.GetSwatchBounds (palette, i, palette_rect);
+			Color paletteColor = currentPalette.Colors[i];
+
+			if (paletteColor.A < 1) // Only draw checkered pattern if there is transparency
+				g.FillRectangle (swatchBounds, checkeredPattern);
+
+			g.FillRectangle (swatchBounds, paletteColor);
+		}
 
 		g.Dispose ();
 	}
 
 	private void DrawSwapIcon (Context g, Color color)
 	{
-		const double arrow_size = 4;
+		const double ARROW_SIZE = 4;
 
 		g.Save ();
 		g.LineWidth = 1.5;
 		g.SetSourceColor (color);
 
-		const double radius = 11;
-		const double offset = 1;
+		const double RADIUS = 11;
+		const double OFFSET = 1;
 
-		double x = swap_rect.Left + radius;
-		double y = swap_rect.Bottom - offset;
+		PointD p1 = new (
+			X: swap_rect.Left + RADIUS,
+			Y: swap_rect.Bottom - OFFSET);
 
-		g.MoveTo (x, y);
-		g.CurveTo (x, y - radius - 2, x, y - radius + offset, swap_rect.Left + offset, swap_rect.Bottom - radius);
+		g.MoveTo (p1.X, p1.Y);
 
-		g.MoveTo (x - arrow_size, y - arrow_size);
-		g.LineTo (x, y);
-		g.LineTo (x + arrow_size, y - arrow_size);
+		g.CurveTo (
+			p1.X,
+			p1.Y - RADIUS - 2,
+			p1.X,
+			p1.Y - RADIUS + OFFSET,
+			swap_rect.Left + OFFSET,
+			swap_rect.Bottom - RADIUS);
 
-		x = swap_rect.Left + offset;
-		y = swap_rect.Bottom - radius;
-		g.MoveTo (x + arrow_size, y - arrow_size);
-		g.LineTo (x, y);
-		g.LineTo (x + arrow_size, y + arrow_size);
+		g.MoveTo (p1.X - ARROW_SIZE, p1.Y - ARROW_SIZE);
+
+		g.LineTo (p1.X, p1.Y);
+		g.LineTo (p1.X + ARROW_SIZE, p1.Y - ARROW_SIZE);
+
+		PointD p2 = new (
+			X: swap_rect.Left + OFFSET,
+			Y: swap_rect.Bottom - RADIUS);
+
+		g.MoveTo (p2.X + ARROW_SIZE, p2.Y - ARROW_SIZE);
+
+		g.LineTo (p2.X, p2.Y);
+		g.LineTo (p2.X + ARROW_SIZE, p2.Y + ARROW_SIZE);
 
 		g.Stroke ();
+
 		g.Restore ();
 	}
 
@@ -205,49 +302,14 @@ public sealed class StatusBarColorPaletteWidget : Gtk.DrawingArea
 		int width = e.Width;
 
 		// Store the bounds allocated for our palette
-		int recent_cols = PintaCore.Palette.MaxRecentlyUsedColor / PALETTE_ROWS;
+		int recent_cols = palette.MaxRecentlyUsedColor / PaletteWidget.PALETTE_ROWS;
 
-		recent_palette_rect = new RectangleD (50, 2, SWATCH_SIZE * recent_cols, SWATCH_SIZE * PALETTE_ROWS);
-		palette_rect = new RectangleD (recent_palette_rect.Right + PALETTE_MARGIN, 2, width - recent_palette_rect.Right - PALETTE_MARGIN, SWATCH_SIZE * PALETTE_ROWS);
-	}
-
-	public static RectangleD GetSwatchBounds (
-		int index,
-		RectangleD palette_bounds,
-		bool recentColorPalette = false)
-	{
-		// Normal swatches are laid out like this:
-		// 0 | 2 | 4 | 6
-		// 1 | 3 | 5 | 7
-		// Recent swatches are laid out like this (it's less visually jarring as they change):
-		// 0 | 1 | 2 | 3
-		// 4 | 5 | 6 | 7
-
-		// First we need to figure out what row and column the color is
-		int recent_cols = PintaCore.Palette.MaxRecentlyUsedColor / PALETTE_ROWS;
-		int row = recentColorPalette ? index / recent_cols : index % PALETTE_ROWS;
-		int col = recentColorPalette ? index % recent_cols : index / PALETTE_ROWS;
-
-		// Now we need to construct the bounds of that row/column
-		double x = palette_bounds.X + (col * SWATCH_SIZE);
-		double y = palette_bounds.Y + (row * SWATCH_SIZE);
-
-		return new (x, y, SWATCH_SIZE, SWATCH_SIZE);
-	}
-
-	public static int GetSwatchAtLocation (PointD point, RectangleD palette_bounds, bool recentColorPalette = false)
-	{
-		int max =
-			recentColorPalette
-			? PintaCore.Palette.RecentlyUsedColors.Count
-			: PintaCore.Palette.CurrentPalette.Count;
-
-		// This could be more efficient, but is good enough for now
-		for (int i = 0; i < max; i++)
-			if (GetSwatchBounds (i, palette_bounds, recentColorPalette).ContainsPoint (point))
-				return i;
-
-		return -1;
+		recent_palette_rect = new RectangleD (50, 2, PaletteWidget.SWATCH_SIZE * recent_cols, PaletteWidget.SWATCH_SIZE * PaletteWidget.PALETTE_ROWS);
+		palette_rect = new RectangleD (
+			recent_palette_rect.Right + PaletteWidget.PALETTE_MARGIN,
+			2,
+			width - recent_palette_rect.Right - PaletteWidget.PALETTE_MARGIN,
+			PaletteWidget.SWATCH_SIZE * PaletteWidget.PALETTE_ROWS);
 	}
 
 	/// <summary>
@@ -258,20 +320,32 @@ public sealed class StatusBarColorPaletteWidget : Gtk.DrawingArea
 		string? text = null;
 		PointD point = new (args.X, args.Y);
 
+		static string BuildColorTooltip (Color color, string tooltip) => Translations.GetString ("Color") + $": #{color.ToHex ()}\n\n" + tooltip;
+
 		switch (GetElementAtPoint (point)) {
 			case WidgetElement.Palette:
-				if (GetSwatchAtLocation (point, palette_rect) >= 0)
-					text = Translations.GetString ("Left click to set primary color. Right click to set secondary color. Middle click to choose palette color.");
+				int paletteIndex = PaletteWidget.GetSwatchAtLocation (palette, point, palette_rect);
+				if (paletteIndex >= 0) {
+					text = BuildColorTooltip (palette.CurrentPalette.Colors[paletteIndex],
+					// Translators: {0} is 'Ctrl', or a platform-specific key such as 'Command' on macOS.
+					Translations.GetString ("Left click to set primary color. Right click to set secondary color. Middle click or press {0} and left click to choose palette color.",
+						system.CtrlLabel ()));
+				}
 				break;
 			case WidgetElement.RecentColorsPalette:
-				if (GetSwatchAtLocation (point, recent_palette_rect, true) >= 0)
-					text = Translations.GetString ("Left click to set primary color. Right click to set secondary color.");
+				int recentColorsIndex = PaletteWidget.GetSwatchAtLocation (palette, point, recent_palette_rect, true);
+				if (recentColorsIndex >= 0) {
+					text = BuildColorTooltip (palette.RecentlyUsedColors[recentColorsIndex],
+					Translations.GetString ("Left click to set primary color. Right click to set secondary color."));
+				}
 				break;
 			case WidgetElement.PrimaryColor:
-				text = Translations.GetString ("Click to select primary color.");
+				text = BuildColorTooltip (palette.PrimaryColor,
+				Translations.GetString ("Click to select primary color."));
 				break;
 			case WidgetElement.SecondaryColor:
-				text = Translations.GetString ("Click to select secondary color.");
+				text = BuildColorTooltip (palette.SecondaryColor,
+				Translations.GetString ("Click to select secondary color."));
 				break;
 			case WidgetElement.SwapColors:
 				string label = Translations.GetString ("Click to switch between primary and secondary color.");
@@ -295,57 +369,67 @@ public sealed class StatusBarColorPaletteWidget : Gtk.DrawingArea
 			QueueDraw ();
 	}
 
-
-	private static void RunColorPicker (int paletteIndex)
+	private async Task<PaletteColors?> RunColorPicker (bool primarySelected)
 	{
-		if (active_color_picker != null)
-			return;
-		active_color_picker = new ColorPickerDialog (PintaCore.Chrome,
-			[PintaCore.Palette.PrimaryColor, PintaCore.Palette.SecondaryColor],
-			paletteIndex, true, Translations.GetString ("Color Picker"));
-		active_color_picker.Show ();
-		active_color_picker.OnResponse += (sender, args) => {
-			if (args.ResponseId == (int) Gtk.ResponseType.Ok) {
-				if (PintaCore.Palette.PrimaryColor != active_color_picker.Colors[0])
-					PintaCore.Palette.PrimaryColor = active_color_picker.Colors[0];
-				if (PintaCore.Palette.SecondaryColor != active_color_picker.Colors[1])
-					PintaCore.Palette.SecondaryColor = active_color_picker.Colors[1];
-			}
+		using ColorPickerDialog colorPicker = ColorPickerDialog.New (
+			chrome.MainWindow,
+			palette,
+			new PaletteColors (palette.PrimaryColor, palette.SecondaryColor),
+			primarySelected,
+			true,
+			Translations.GetString ("Choose Colors"));
 
-			active_color_picker = null;
-		};
+		Gtk.ResponseType response = await colorPicker.RunAsync ();
+
+		if (response != Gtk.ResponseType.Ok)
+			return null;
+
+		return (PaletteColors) colorPicker.Colors;
 	}
 
 
-	private static Color[]? GetUserChosenColor (Color[] colors, int selectedColorIndex, string title)
+	private async Task<SingleColor?> GetUserChosenColor (
+		SingleColor colors,
+		string title)
 	{
-		ColorPickerDialog dialog = new ColorPickerDialog (PintaCore.Chrome, colors, selectedColorIndex, false, title);
+		using ColorPickerDialog dialog = ColorPickerDialog.New (
+			chrome.MainWindow,
+			palette,
+			colors,
+			primarySelected: true,
+			false,
+			title);
 
-		dialog.Show ();
+		try {
+			Gtk.ResponseType response = await dialog.RunAsync ();
 
-		var response = dialog.RunBlocking ();
-		if (response == Gtk.ResponseType.Ok) {
-			Color[] result = dialog.Colors;
+			if (response != Gtk.ResponseType.Ok)
+				return null;
+
+			return (SingleColor) dialog.Colors;
+
+		} finally {
 			dialog.Destroy ();
-			return result;
 		}
-
-		dialog.Destroy ();
-		return null;
 	}
 
 	private WidgetElement GetElementAtPoint (PointD point)
 	{
 		if (palette_rect.ContainsPoint (point))
 			return WidgetElement.Palette;
+
 		if (recent_palette_rect.ContainsPoint (point))
 			return WidgetElement.RecentColorsPalette;
+
 		if (primary_rect.ContainsPoint (point))
 			return WidgetElement.PrimaryColor;
+
 		if (secondary_rect.ContainsPoint (point))
 			return WidgetElement.SecondaryColor;
+
 		if (swap_rect.ContainsPoint (point))
 			return WidgetElement.SwapColors;
+
 		if (reset_rect.ContainsPoint (point))
 			return WidgetElement.ResetColors;
 

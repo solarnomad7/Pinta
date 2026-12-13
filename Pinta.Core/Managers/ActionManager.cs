@@ -1,21 +1,21 @@
-// 
+//
 // ActionManager.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -60,7 +60,7 @@ public sealed class ActionManager
 		EditActions edit = new (chrome, paletteFormats, palette, tools, workspace);
 		EffectsActions effects = new (chrome);
 		ViewActions view = new (chrome, workspace);
-		WindowActions window = new (chrome, tools, workspace);
+		WindowActions window = new (workspace);
 
 		// --- Action handlers that depend on other handlers
 
@@ -142,26 +142,30 @@ public sealed class ActionManager
 
 	public void CreateStatusBar (Gtk.Box statusbar, WorkspaceManager workspaceManager)
 	{
-		// Cursor position widget
+		// Cursor position widget - left aligned with enough space to display coordinates up to tens of thousands (e.g. 10000, 10000).
 		statusbar.Append (Gtk.Image.NewFromIconName (Resources.Icons.CursorPosition));
-		var cursor = Gtk.Label.New ("  0, 0");
+		var cursor = Gtk.Label.New ("0, 0");
+		cursor.Xalign = 0.0f;
+		cursor.Halign = Gtk.Align.Start;
+		cursor.WidthChars = 11;
 		statusbar.Append (cursor);
 
 		chrome.LastCanvasCursorPointChanged += delegate {
 			var pt = chrome.LastCanvasCursorPoint;
-			cursor.SetText ($"  {pt.X}, {pt.Y}");
+			cursor.SetText ($"{pt.X}, {pt.Y}");
 		};
 
-		statusbar.Append (GtkExtensions.CreateToolBarSeparator ());
-
-		// Selection size widget
+		// Selection size widget - left aligned with enough space to display coordinates up to tens of thousands (e.g. 10000, 10000).
 		statusbar.Append (Gtk.Image.NewFromIconName (Resources.Icons.ToolSelectRectangle));
-		var selection_size = Gtk.Label.New ("  0, 0");
+		var selection_size = Gtk.Label.New ("0, 0");
+		selection_size.Xalign = 0.0f;
+		selection_size.Halign = Gtk.Align.Start;
+		selection_size.WidthChars = 11;
 		statusbar.Append (selection_size);
 
 		workspaceManager.SelectionChanged += delegate {
 			var bounds = workspaceManager.HasOpenDocuments ? workspaceManager.ActiveDocument.Selection.GetBounds () : new RectangleD ();
-			selection_size.SetText ($"  {bounds.Width}, {bounds.Height}");
+			selection_size.SetText ($"{bounds.Width}, {bounds.Height}");
 		};
 
 		// Document zoom widget

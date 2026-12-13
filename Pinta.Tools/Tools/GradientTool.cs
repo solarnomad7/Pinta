@@ -1,21 +1,21 @@
-// 
+//
 // GradientTool.cs
-//  
+//
 // Author:
 //       Olivier Dufour <olivier.duff@gmail.com>
-// 
+//
 // Copyright (c) 2010 Olivier Dufour
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,7 +25,11 @@
 // THE SOFTWARE.
 
 using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
 using Cairo;
+using Gtk;
 using Pinta.Core;
 
 namespace Pinta.Tools;
@@ -33,28 +37,38 @@ namespace Pinta.Tools;
 public sealed class GradientTool : BaseTool
 {
 	private readonly IPaletteService palette;
-	PointD startpoint;
-	bool tracking;
-	private ImageSurface? undo_surface;
-	MouseButton button;
+	private readonly IWorkspaceService workspace;
 
-	private const string GRADIENT_TYPE_SETTING = "gradient-type";
-	private const string GRADIENT_COLOR_MODE_SETTING = "gradient-color-mode";
+	private ImageSurface? undo_surface;
+	private GradientData? undo_data;
+
+	private bool is_newly_created = false;
+
+	public bool is_reversed = false;
+	MouseButton drag_button;
+
+	public LineHandle handle;
 
 	public GradientTool (IServiceProvider services) : base (services)
 	{
 		palette = services.GetService<IPaletteService> ();
+		workspace = services.GetService<IWorkspaceService> ();
+
+		handle = new LineHandle (workspace);
 	}
 
 	public override string Name => Translations.GetString ("Gradient");
 	public override string Icon => Pinta.Resources.Icons.ToolGradient;
-	public override string StatusBarText => Translations.GetString ("Click and drag to draw gradient from primary to secondary color.\nRight click to reverse.");
+	public override string StatusBarText => Translations.GetString ("Click and drag to draw gradient from primary to secondary color." +
+									"\nRight click to reverse." +
+									"\nClick on a control point and drag to move it.");
 	public override Gdk.Key ShortcutKey => new (Gdk.Constants.KEY_G);
 	public override Gdk.Cursor DefaultCursor => Gdk.Cursor.NewFromTexture (Resources.GetIcon ("Cursor.Gradient.png"), 9, 18, null);
 	public override int Priority => 31;
 	protected override bool ShowAlphaBlendingButton => true;
 	private GradientType SelectedGradientType => GradientDropDown.SelectedItem.GetTagOrDefault (GradientType.Linear);
 	private GradientColorMode SelectedGradientColorMode => ColorModeDropDown.SelectedItem.GetTagOrDefault (GradientColorMode.Color);
+	public override IEnumerable<IToolHandle> Handles => [handle];
 
 	protected override void OnBuildToolBar (Gtk.Box tb)
 	{
@@ -65,47 +79,148 @@ public sealed class GradientTool : BaseTool
 		tb.Append (GtkExtensions.CreateToolBarSeparator ());
 		tb.Append (ModeLabel);
 		tb.Append (ColorModeDropDown);
+
+		AlphaBlendingDropDown.SelectedItemChanged += HandleGradientTypeChanged;
 	}
 
 	protected override void OnMouseDown (Document document, ToolMouseEventArgs e)
 	{
-		// Protect against history corruption
-		if (tracking)
+		if (handle.IsDragging)
 			return;
 
-		startpoint = e.PointDouble;
-
-		if (!document.Workspace.PointInCanvas (e.PointDouble))
-			return;
-
-		tracking = true;
-		button = e.MouseButton;
+		undo_data = this.Data;
 		undo_surface = document.Layers.CurrentUserLayer.Surface.Clone ();
+
+		if (handle.BeginDrag (e.PointDouble)) {
+			SetCursor (DefaultCursor);
+			drag_button = e.MouseButton;
+			return;
+		}
+
+		RectangleI handleDirtyRegion = handle.StartNewLine (e.PointDouble.Rounded ());
+		document.Workspace.InvalidateWindowRect (handleDirtyRegion);
+
+		is_reversed = e.MouseButton == MouseButton.Right;
+
+		is_newly_created = true;
+		drag_button = e.MouseButton;
+
+		palette.PrimaryColorChanged -= HandlePintaCorePalettePrimaryColorChanged;
+		palette.SecondaryColorChanged -= HandlePintaCorePalettePrimaryColorChanged;
+
+		palette.PrimaryColorChanged += HandlePintaCorePalettePrimaryColorChanged;
+		palette.SecondaryColorChanged += HandlePintaCorePalettePrimaryColorChanged;
 	}
 
 	protected override void OnMouseUp (Document document, ToolMouseEventArgs e)
 	{
-		if (!tracking || e.MouseButton != button)
+		if (!handle.IsDragging || e.MouseButton != drag_button)
 			return;
 
-		tracking = false;
+		handle.EndDrag ();
+		UpdateCursorAndHandle (e.PointDouble, document);
 
-		// Clear the temporary scratch surface, which we don't clear in OnMouseMove
-		// because it's overwritten on subsequent moves
 		document.Layers.ToolLayer.Clear ();
 
-		if (undo_surface != null)
-			document.History.PushNewItem (new SimpleHistoryItem (Icon, Name, undo_surface, document.Layers.CurrentUserLayerIndex));
+		if (undo_surface != null) {
+			string name = is_newly_created
+				? Translations.GetString ("Gradient Created")
+				: Translations.GetString ("Gradient Modified");
+			document.History.PushNewItem (new GradientHistoryItem (Icon, name, undo_surface,
+				document.Layers.CurrentUserLayerIndex, undo_data!.Value, this));
+		}
+
+		is_newly_created = false;
 	}
 
 	protected override void OnMouseMove (Document document, ToolMouseEventArgs e)
 	{
-		if (!tracking)
+		if (!handle.IsDragging) {
+			UpdateCursorAndHandle (e.PointDouble, document);
 			return;
+		}
+
+		RectangleI handleDirtyRegion = handle.Drag (e.PointDouble.Rounded ());
+		document.Workspace.InvalidateWindowRect (handleDirtyRegion);
+
+		RenderGradient ();
+	}
+
+	protected override bool OnKeyDown (Document document, ToolKeyEventArgs e)
+	{
+		if (e.Key.Value == Gdk.Constants.KEY_Return) {
+			Finalize (document);
+		}
+		return base.OnKeyDown (document, e);
+	}
+
+	protected override void OnSaveSettings (ISettingsService settings)
+	{
+		base.OnSaveSettings (settings);
+
+		if (gradient_button is not null)
+			settings.PutSetting (SettingNames.GRADIENT_TYPE, gradient_button.SelectedIndex);
+		if (color_mode_button is not null)
+			settings.PutSetting (SettingNames.GRADIENT_COLOR_MODE, color_mode_button.SelectedIndex);
+	}
+
+	protected override void OnCommit (Document? document)
+	{
+		Finalize (document);
+		base.OnCommit (document);
+	}
+
+	protected override void OnDeactivated (Document? document, BaseTool? newTool)
+	{
+		Finalize (document);
+		base.OnDeactivated (document, newTool);
+	}
+
+	private void Finalize (Document? document)
+	{
+		if (!handle.Active) { return; }
+
+		if (document != null) {
+			undo_data = Data;
+			undo_surface = document.Layers.CurrentUserLayer.Surface.Clone ();
+			document.History.PushNewItem (new GradientHistoryItem (Icon, Name + " " + Translations.GetString ("Finalized"), undo_surface,
+						document.Layers.CurrentUserLayerIndex, undo_data!.Value, this));
+		}
+		handle.Active = false;
+
+		palette.PrimaryColorChanged -= HandlePintaCorePalettePrimaryColorChanged;
+		palette.SecondaryColorChanged -= HandlePintaCorePalettePrimaryColorChanged;
+	}
+
+	private void UpdateCursorAndHandle (PointD canvasPoint, Document document)
+	{
+		Gdk.Cursor? cursor = handle.UpdateHoverHandle (canvasPoint, out RectangleI handleDirtyRegion);
+		SetCursor (cursor ?? DefaultCursor);
+		document.Workspace.InvalidateWindowRect (handleDirtyRegion);
+	}
+
+	private GradientRenderer CreateGradientRenderer ()
+	{
+		var op = new UserBlendOps.NormalBlendOp ();
+		bool alpha_only = SelectedGradientColorMode == GradientColorMode.Transparency;
+
+		return SelectedGradientType switch {
+			GradientType.Linear => new GradientRenderers.LinearClamped (alpha_only, op),
+			GradientType.LinearReflected => new GradientRenderers.LinearReflected (alpha_only, op),
+			GradientType.Radial => new GradientRenderers.Radial (alpha_only, op),
+			GradientType.Diamond => new GradientRenderers.LinearDiamond (alpha_only, op),
+			GradientType.Conical => new GradientRenderers.Conical (alpha_only, op),
+			_ => throw new InvalidOperationException ("Unknown gradient type."),
+		};
+	}
+
+	private void RenderGradient ()
+	{
+		Document document = workspace.ActiveDocument;
 
 		var gr = CreateGradientRenderer ();
 
-		if (button == MouseButton.Right) {
+		if (is_reversed) {
 			gr.StartColor = palette.SecondaryColor.ToColorBgra ();
 			gr.EndColor = palette.PrimaryColor.ToColorBgra ();
 		} else {
@@ -113,8 +228,8 @@ public sealed class GradientTool : BaseTool
 			gr.EndColor = palette.SecondaryColor.ToColorBgra ();
 		}
 
-		gr.StartPoint = startpoint;
-		gr.EndPoint = e.PointDouble;
+		gr.StartPoint = handle.StartPosition;
+		gr.EndPoint = handle.EndPosition;
 		gr.AlphaBlending = UseAlphaBlending;
 
 		gr.BeforeRender ();
@@ -145,29 +260,24 @@ public sealed class GradientTool : BaseTool
 		document.Workspace.Invalidate (selection_bounds);
 	}
 
-	protected override void OnSaveSettings (ISettingsService settings)
-	{
-		base.OnSaveSettings (settings);
+	public GradientData Data {
+		get {
+			return new GradientData (
+				handle.StartPosition,
+				handle.EndPosition,
+				handle.Active,
+				this.is_reversed
+			);
+		}
 
-		if (gradient_button is not null)
-			settings.PutSetting (GRADIENT_TYPE_SETTING, gradient_button.SelectedIndex);
-		if (color_mode_button is not null)
-			settings.PutSetting (GRADIENT_COLOR_MODE_SETTING, color_mode_button.SelectedIndex);
-	}
-
-	private GradientRenderer CreateGradientRenderer ()
-	{
-		var op = new UserBlendOps.NormalBlendOp ();
-		bool alpha_only = SelectedGradientColorMode == GradientColorMode.Transparency;
-
-		return SelectedGradientType switch {
-			GradientType.Linear => new GradientRenderers.LinearClamped (alpha_only, op),
-			GradientType.LinearReflected => new GradientRenderers.LinearReflected (alpha_only, op),
-			GradientType.Radial => new GradientRenderers.Radial (alpha_only, op),
-			GradientType.Diamond => new GradientRenderers.LinearDiamond (alpha_only, op),
-			GradientType.Conical => new GradientRenderers.Conical (alpha_only, op),
-			_ => throw new InvalidOperationException ("Unknown gradient type."),
-		};
+		set {
+			this.is_reversed = value.IsReversed;
+			handle.ApplyData (
+				value.StartPosition,
+				value.EndPosition,
+				value.Active
+				);
+		}
 	}
 
 	private Gtk.Label? gradient_label;
@@ -179,7 +289,7 @@ public sealed class GradientTool : BaseTool
 	private ToolBarDropDownButton GradientDropDown {
 		get {
 			if (gradient_button == null) {
-				gradient_button = new ToolBarDropDownButton ();
+				gradient_button = ToolBarDropDownButton.New ();
 
 				gradient_button.AddItem (Translations.GetString ("Linear Gradient"), Pinta.Resources.Icons.GradientLinear, GradientType.Linear);
 				gradient_button.AddItem (Translations.GetString ("Linear Reflected Gradient"), Pinta.Resources.Icons.GradientLinearReflected, GradientType.LinearReflected);
@@ -187,10 +297,25 @@ public sealed class GradientTool : BaseTool
 				gradient_button.AddItem (Translations.GetString ("Radial Gradient"), Pinta.Resources.Icons.GradientRadial, GradientType.Radial);
 				gradient_button.AddItem (Translations.GetString ("Conical Gradient"), Pinta.Resources.Icons.GradientConical, GradientType.Conical);
 
-				gradient_button.SelectedIndex = Settings.GetSetting (GRADIENT_TYPE_SETTING, 0);
+				gradient_button.SelectedIndex = Settings.GetSetting (SettingNames.GRADIENT_TYPE, 0);
+				gradient_button.SelectedItemChanged += HandleGradientTypeChanged;
 			}
 
 			return gradient_button;
+		}
+	}
+
+	void HandleGradientTypeChanged (object? sender, EventArgs e)
+	{
+		if (handle.Active) {
+			RenderGradient ();
+		}
+	}
+
+	void HandlePintaCorePalettePrimaryColorChanged (object? sender, EventArgs e)
+	{
+		if (handle.Active) {
+			RenderGradient ();
 		}
 	}
 
@@ -198,12 +323,13 @@ public sealed class GradientTool : BaseTool
 	private ToolBarDropDownButton ColorModeDropDown {
 		get {
 			if (color_mode_button == null) {
-				color_mode_button = new ToolBarDropDownButton ();
+				color_mode_button = ToolBarDropDownButton.New ();
 
 				color_mode_button.AddItem (Translations.GetString ("Color Mode"), Pinta.Resources.Icons.ColorModeColor, GradientColorMode.Color);
 				color_mode_button.AddItem (Translations.GetString ("Transparency Mode"), Pinta.Resources.Icons.ColorModeTransparency, GradientColorMode.Transparency);
 
-				color_mode_button.SelectedIndex = Settings.GetSetting (GRADIENT_COLOR_MODE_SETTING, 0);
+				color_mode_button.SelectedIndex = Settings.GetSetting (SettingNames.GRADIENT_COLOR_MODE, 0);
+				color_mode_button.SelectedItemChanged += HandleGradientTypeChanged;
 			}
 
 			return color_mode_button;

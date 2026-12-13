@@ -82,7 +82,7 @@ public sealed class DocumentLayers
 
 	/// <summary>
 	/// Creates a new layer and adds it to the Layer collection after the
-	/// currently selected layer.
+	/// currently selected layer, making it the new selected layer.
 	/// </summary>
 	public UserLayer AddNewLayer (string name)
 	{
@@ -91,14 +91,12 @@ public sealed class DocumentLayers
 			? CreateLayer ()
 			: CreateLayer (name);
 
-		user_layers.Insert (CurrentUserLayerIndex + 1, layer);
-
-		if (user_layers.Count == 1)
-			CurrentUserLayerIndex = 0;
+		user_layers.Insert (++CurrentUserLayerIndex, layer);
 
 		layer.PropertyChanged += RaiseLayerPropertyChangedEvent;
 
-		LayerAdded?.Invoke (this, new IndexEventArgs (user_layers.Count - 1));
+		LayerAdded?.Invoke (this, new IndexEventArgs (CurrentUserLayerIndex));
+		SelectedLayerChanged?.Invoke (this, EventArgs.Empty);
 
 		return layer;
 	}
@@ -175,7 +173,7 @@ public sealed class DocumentLayers
 		user_layers.RemoveAt (index);
 
 		// Only change this if this wasn't already the bottom layer
-		if (CurrentUserLayerIndex > 0)
+		if (CurrentUserLayerIndex > 0 && index <= CurrentUserLayerIndex)
 			CurrentUserLayerIndex--;
 
 		layer.PropertyChanged -= RaiseLayerPropertyChangedEvent;
@@ -212,12 +210,16 @@ public sealed class DocumentLayers
 
 		layer.Hidden = source.Hidden;
 		layer.Opacity = source.Opacity;
+		layer.BlendMode = source.BlendMode;
 
 		user_layers.Insert (++CurrentUserLayerIndex, layer);
 
 		layer.PropertyChanged += RaiseLayerPropertyChangedEvent;
 
 		LayerAdded?.Invoke (this, new IndexEventArgs (CurrentUserLayerIndex));
+		SelectedLayerChanged?.Invoke (this, EventArgs.Empty);
+
+		document.Workspace.Invalidate ();
 
 		return layer;
 	}
@@ -248,22 +250,6 @@ public sealed class DocumentLayers
 	}
 
 	/// <summary>
-	/// Gets a copy of the specified layer, clipped to the current selection.
-	/// </summary>
-	public ImageSurface GetClippedLayer (int index)
-	{
-		ImageSurface surf = CairoExtensions.CreateImageSurface (Format.Argb32, document.ImageSize.Width, document.ImageSize.Height);
-
-		using Context g = new (surf);
-		document.Selection.Clip (g);
-
-		g.SetSourceSurface (user_layers[index].Surface, 0, 0);
-		g.Paint ();
-
-		return surf;
-	}
-
-	/// <summary>
 	/// Returns all layers flattened to a new surface, optionally clipped by the selection.
 	/// </summary>
 	internal ImageSurface GetFlattenedImage (bool clip_to_selection = false)
@@ -290,24 +276,18 @@ public sealed class DocumentLayers
 	/// </summary>
 	public IEnumerable<Layer> GetLayersToPaint (bool includeToolLayer = true)
 	{
-		foreach (var layer in user_layers) {
-			if (!layer.Hidden)
-				yield return layer;
+		foreach (UserLayer userLayer in user_layers) {
+			if (!userLayer.Hidden) {
+				foreach (Layer layer in userLayer.GetLayersToPaint ())
+					yield return layer;
+			}
 
-			if (layer == CurrentUserLayer) {
+			if (userLayer == CurrentUserLayer) {
 				if (includeToolLayer && tool_layer is not null && !ToolLayer.Hidden)
 					yield return ToolLayer;
 
 				if (ShowSelectionLayer && (!SelectionLayer.Hidden))
 					yield return SelectionLayer;
-			}
-
-			if (!layer.Hidden) {
-				foreach (var rel in layer.ReEditableLayers) {
-					//Make sure that each UserLayer's ReEditableLayer is in use before adding it to the List of Layers to Paint.
-					if (rel.IsLayerSetup)
-						yield return rel.Layer;
-				}
 			}
 		}
 	}
@@ -369,6 +349,8 @@ public sealed class DocumentLayers
 		DeleteLayer (index);
 		Insert (layer, index - 1);
 
+		CurrentUserLayerIndex = index - 1;
+
 		SelectedLayerChanged?.Invoke (this, EventArgs.Empty);
 
 		document.Workspace.Invalidate ();
@@ -379,7 +361,7 @@ public sealed class DocumentLayers
 	/// </summary>
 	public void MoveCurrentLayerUp ()
 	{
-		if (CurrentUserLayerIndex == user_layers.Count)
+		if (CurrentUserLayerIndex >= user_layers.Count - 1)
 			throw new InvalidOperationException ("Cannot move layer up because current layer is the top layer.");
 
 		UserLayer layer = CurrentUserLayer;

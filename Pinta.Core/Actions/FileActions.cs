@@ -1,21 +1,21 @@
-// 
+//
 // FileActions.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,6 +25,8 @@
 // THE SOFTWARE.
 
 using System;
+using System.Linq;
+using System.Threading.Tasks;
 
 namespace Pinta.Core;
 
@@ -39,25 +41,67 @@ public sealed class FileActions
 	public Command Print { get; }
 
 	public event EventHandler<ModifyCompressionEventArgs>? ModifyCompression;
-	public event EventHandler<DocumentCancelEventArgs>? SaveDocument;
+
+	/// <remarks>
+	/// The returned value is
+	/// <see langword="true" /> if was save succeeded
+	/// and
+	/// <see langword="false" /> otherwise
+	/// </remarks>
+	public event AsyncEventHandler<FileActions, DocumentSaveEventArgs>.Returning<bool>? SaveDocument;
 
 	private readonly SystemManager system;
 	private readonly AppActions app;
-	public FileActions (
-		SystemManager system,
-		AppActions app)
+	public FileActions (SystemManager system, AppActions app)
 	{
-		New = new Command ("new", Translations.GetString ("New..."), null, Resources.StandardIcons.DocumentNew);
-		NewScreenshot = new Command ("NewScreenshot", Translations.GetString ("New Screenshot..."), null, Resources.StandardIcons.ViewFullscreen);
-		Open = new Command ("open", Translations.GetString ("Open..."), null, Resources.StandardIcons.DocumentOpen);
+		New = new Command (
+			"new",
+			Translations.GetString ("New..."),
+			null,
+			Resources.StandardIcons.DocumentNew,
+			shortcuts: ["<Primary>N"]
+		) { ShortLabel = Translations.GetString ("New") };
 
-		Close = new Command ("close", Translations.GetString ("Close"), null, Resources.StandardIcons.WindowClose);
-		Save = new Command ("save", Translations.GetString ("Save"), null, Resources.StandardIcons.DocumentSave);
-		SaveAs = new Command ("saveAs", Translations.GetString ("Save As..."), null, Resources.StandardIcons.DocumentSaveAs);
-		Print = new Command ("print", Translations.GetString ("Print"), null, Resources.StandardIcons.DocumentPrint);
+		NewScreenshot = new Command (
+			"NewScreenshot",
+			Translations.GetString ("New Screenshot..."),
+			null,
+			Resources.StandardIcons.ViewFullscreen);
 
-		New.ShortLabel = Translations.GetString ("New");
-		Open.ShortLabel = Translations.GetString ("Open");
+		Open = new Command (
+			"open",
+			Translations.GetString ("Open..."),
+			null,
+			Resources.StandardIcons.DocumentOpen,
+			shortcuts: ["<Primary>O"]
+		) { ShortLabel = Translations.GetString ("Open") };
+
+		Close = new Command (
+			"close",
+			Translations.GetString ("Close"),
+			null,
+			Resources.StandardIcons.WindowClose,
+			shortcuts: ["<Primary>W"]);
+
+		Save = new Command (
+			"save",
+			Translations.GetString ("Save"),
+			null,
+			Resources.StandardIcons.DocumentSave,
+			shortcuts: ["<Primary>S"]);
+
+		SaveAs = new Command (
+			"saveAs",
+			Translations.GetString ("Save As..."),
+			null,
+			Resources.StandardIcons.DocumentSaveAs,
+			shortcuts: ["<Primary><Shift>S"]);
+
+		Print = new Command (
+			"print",
+			Translations.GetString ("Print"),
+			null,
+			Resources.StandardIcons.DocumentPrint);
 
 		this.system = system;
 		this.app = app;
@@ -85,32 +129,40 @@ public sealed class FileActions
 		menu.Append (Print.CreateAcceleratedMenuItem (Gdk.Key.P, Gdk.ModifierType.ControlMask));
 		menu.AppendSeparator ();
 #endif
+		application.AddCommands ([
+			New,
+			NewScreenshot,
+			Open,
 
-		application.AddAccelAction (New, "<Primary>N");
-		application.AddAction (NewScreenshot);
-		application.AddAccelAction (Open, "<Primary>O");
-		application.AddAccelAction (Save, "<Primary>S");
-		application.AddAccelAction (SaveAs, "<Primary><Shift>S");
-		application.AddAccelAction (Close, "<Primary>W");
-		if (!isMac) application.AddAccelAction (app.Exit, "<Primary>Q"); // This is part of the application menu on macOS
+			Save,
+			SaveAs,
+
+			Close]);
 	}
 
 	public void RegisterHandlers () { }
 
-	internal bool RaiseSaveDocument (Document document, bool saveAs)
+	/// <returns>
+	/// <see langword="true"/> if the save succeeded,
+	/// <see langword="false"/> otherwise (for example, if it was canceled)
+	/// </returns>
+	internal async Task<bool> RaiseSaveDocument (Document document, bool saveAs)
 	{
-		if (SaveDocument == null)
+		if (SaveDocument is null)
 			throw new InvalidOperationException ("GUI is not handling Workspace.SaveDocument");
 
-		DocumentCancelEventArgs e = new (document, saveAs);
-		SaveDocument (this, e);
-		return !e.Cancel;
+		DocumentSaveEventArgs e = new (document, saveAs);
+		var results = await SaveDocument.InvokeSequential (this, e);
+		return results.All (succeeded => succeeded);
 	}
 
 	internal int RaiseModifyCompression (int defaultCompression, Gtk.Window parent)
 	{
 		ModifyCompressionEventArgs e = new (defaultCompression, parent);
 		ModifyCompression?.Invoke (this, e);
-		return e.Cancel ? -1 : e.Quality;
+		return
+			e.Cancel
+			? -1
+			: e.Quality;
 	}
 }

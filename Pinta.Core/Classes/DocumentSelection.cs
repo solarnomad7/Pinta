@@ -1,21 +1,21 @@
-// 
+//
 // DocumentSelection.cs
-//  
+//
 // Author:
 //       Andrew Davis <andrew.3.1415@gmail.com>
-// 
+//
 // Copyright (c) 2012 Andrew Davis, GSoC 2012
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -26,7 +26,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Cairo;
 using ClipperLib;
 
@@ -34,10 +33,8 @@ namespace Pinta.Core;
 
 public sealed class DocumentSelection
 {
-	private readonly Document owning_document;
-	internal DocumentSelection (Document owningDocument)
+	internal DocumentSelection ()
 	{
-		this.owning_document = owningDocument;
 	}
 
 	private Path? selection_path;
@@ -45,8 +42,15 @@ public sealed class DocumentSelection
 	public List<List<IntPoint>> SelectionPolygons { get; set; } = [];
 	public Clipper SelectionClipper { get; } = new ();
 
-	public PointD Origin { get; set; }
-	public PointD End { get; set; }
+	/// <summary>
+	/// Bounding rectangle which is used by tools to display interactive
+	/// handles for manipulating the selection.
+	/// <remarks>
+	/// This might not reflect the bounds of the entire selection, for example
+	/// when creating a rectangle selection in "union" mode.
+	/// </remarks>
+	/// </summary>
+	public RectangleD HandleBounds { get; set; }
 
 	private bool visible = true;
 	public bool Visible {
@@ -62,7 +66,7 @@ public sealed class DocumentSelection
 	public Path SelectionPath {
 		get {
 			if (selection_path == null) {
-				using Context g = new (owning_document.Layers.CurrentUserLayer.Surface);
+				using Context g = CairoExtensions.CreatePathContext ();
 				selection_path = g.CreatePolygonPath (ConvertToPolygonSet (SelectionPolygons));
 			}
 
@@ -90,45 +94,14 @@ public sealed class DocumentSelection
 		g.Clip ();
 	}
 
-	public void Draw (
-		Context g,
-		double scale,
-		bool fillSelection)
-	{
-		g.Save ();
-		g.Scale (scale, scale);
-
-		g.AppendPath (SelectionPath);
-
-		if (fillSelection) {
-			g.SetSourceColor (new Cairo.Color (0.7, 0.8, 0.9, 0.2));
-			g.FillRule = Cairo.FillRule.EvenOdd;
-			g.FillPreserve ();
-		}
-
-		g.LineWidth = 1 / scale;
-
-		// Draw a white line first so it shows up on dark backgrounds
-		g.SetSourceColor (new Cairo.Color (1, 1, 1));
-		g.StrokePreserve ();
-
-		// Draw a black dashed line over the white line
-		g.SetDash ([2 / scale, 4 / scale], 0);
-		g.SetSourceColor (new Cairo.Color (0, 0, 0));
-
-		g.Stroke ();
-		g.Restore ();
-	}
-
 	/// <summary>
 	/// Makes a copy of the Selection.
 	/// </summary>
 	public DocumentSelection Clone ()
 	{
-		return new (owning_document) {
+		return new () {
 			SelectionPolygons = [.. SelectionPolygons],
-			Origin = new PointD (Origin.X, Origin.Y),
-			End = new PointD (End.X, End.Y),
+			HandleBounds = HandleBounds,
 			visible = visible,
 		};
 	}
@@ -156,7 +129,7 @@ public sealed class DocumentSelection
 	/// </summary>
 	/// <param name="clipperPolygons">A Clipper Polygon collection.</param>
 	/// <returns>A Pinta Polygon set.</returns>
-	public static IReadOnlyList<IReadOnlyList<PointI>> ConvertToPolygonSet (IReadOnlyList<IReadOnlyList<IntPoint>> clipperPolygons)
+	private static IReadOnlyList<IReadOnlyList<PointI>> ConvertToPolygonSet (IReadOnlyList<IReadOnlyList<IntPoint>> clipperPolygons)
 	{
 		var resultingPolygonSet = new PointI[clipperPolygons.Count][];
 
@@ -199,15 +172,15 @@ public sealed class DocumentSelection
 			newPolygons.Add (newPolygon);
 		}
 
-		var origin = Origin;
-		var end = End;
-		transform.TransformPoint (ref origin);
-		transform.TransformPoint (ref end);
+		// Note this currently doesn't behave well with rotations, since we only
+		// store an axis-aligned bounding rectangle.
+		RectangleD transformedBounds = RectangleD.FromPoints (
+			transform.TransformPoint (HandleBounds.Location ()),
+			transform.TransformPoint (HandleBounds.EndLocation ()));
 
-		return new (owning_document) {
+		return new () {
 			SelectionPolygons = newPolygons,
-			Origin = origin,
-			End = end,
+			HandleBounds = transformedBounds,
 			visible = visible,
 		};
 	}
@@ -348,8 +321,7 @@ public sealed class DocumentSelection
 		SelectionPolygons.Clear ();
 		SelectionPolygons.Add (CreateRectanglePolygon (r));
 
-		Origin = new PointD (r.X, r.Y);
-		End = new PointD (r.Right, r.Bottom);
+		HandleBounds = r;
 
 		MarkDirty ();
 	}
@@ -360,7 +332,7 @@ public sealed class DocumentSelection
 	/// <param name='imageSize'>
 	/// The size of the document.
 	/// </param>
-	public void Invert (Core.Size imageSize)
+	public void Invert (Size imageSize)
 	{
 		List<List<IntPoint>> resultingPolygons = [];
 
@@ -433,8 +405,7 @@ public sealed class DocumentSelection
 	public void Clear ()
 	{
 		SelectionPolygons.Clear ();
-		Origin = new PointD (0, 0);
-		End = new PointD (0, 0);
+		HandleBounds = RectangleD.Zero;
 		MarkDirty ();
 	}
 
@@ -449,8 +420,8 @@ public sealed class DocumentSelection
 		double maxY = double.MinValue;
 
 		// Calculate the minimum rectangular bounds that surround the current selection.
-		foreach (var li in SelectionPolygons) {
-			foreach (var ip in li) {
+		foreach (List<IntPoint> li in SelectionPolygons) {
+			foreach (IntPoint ip in li) {
 				minX = Math.Min (minX, ip.X);
 				minY = Math.Min (minY, ip.Y);
 				maxX = Math.Max (maxX, ip.X);

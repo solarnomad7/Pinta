@@ -1,21 +1,21 @@
-// 
+//
 // HScaleSpinButtonWidget.cs
-//  
+//
 // Author:
 //       Krzysztof Marecki
-// 
+//
 // Copyright (c) 2010 Krzysztof Marecki <marecki.krzysztof@gmail.com>
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,100 +25,100 @@
 // THE SOFTWARE.
 
 using System;
-using Gtk;
+using System.Diagnostics.CodeAnalysis;
 using Pinta.Core;
 
 namespace Pinta.Gui.Widgets;
 
-public sealed class HScaleSpinButtonWidget : Box
+[GObject.Subclass<Gtk.Box>]
+public sealed partial class HScaleSpinButtonWidget
 {
-	private readonly Scale hscale;
-	private readonly SpinButton spin;
-	private readonly Button reset_button;
-	private readonly Label title_label;
+	private Gtk.Scale h_scale;
+	private Gtk.SpinButton spin_button;
+	private Gtk.Label title_label;
 
 	private int max_value;
 	private int min_value;
 	private int digits_value;
 	private double inc_value;
 
-	private readonly double initial_value;
+	private double initial_value;
 
-	public HScaleSpinButtonWidget (double initialValue)
+	[MemberNotNull (nameof (h_scale), nameof (spin_button), nameof (title_label))]
+	partial void Initialize ()
 	{
-		// Build
+		const int SPACING = 6;
 
-		const int spacing = 6;
-
-		initial_value = initialValue;
-
-		// Section label + line
-		Box labelAndLine = new () { Spacing = spacing };
-		labelAndLine.SetOrientation (Orientation.Horizontal);
-		Label titleLabel = new ();
+		Gtk.Label titleLabel = Gtk.Label.New (null);
 		titleLabel.AddCssClass (AdwaitaStyles.Title4);
+
+		Gtk.Box labelAndLine = Gtk.Box.New (Gtk.Orientation.Horizontal, SPACING);
 		labelAndLine.Append (titleLabel);
 
-		title_label = titleLabel;
+		Gtk.Scale hScale = Gtk.Scale.NewWithRange (Gtk.Orientation.Horizontal, 2, 64, 1);
+		hScale.CanFocus = true;
+		hScale.DrawValue = false;
+		hScale.Digits = 0;
+		hScale.ValuePos = Gtk.PositionType.Top;
+		hScale.Hexpand = true;
+		hScale.Halign = Gtk.Align.Fill;
+		hScale.OnValueChanged += HandleHscaleValueChanged;
 
-		// Slider + spinner + reset button
-		hscale = CreateSlider ();
-		spin = CreateSpin ();
-		reset_button = CreateResetButton ();
-		Box valueControls = new () { Spacing = spacing };
-		valueControls.SetOrientation (Orientation.Horizontal);
-		valueControls.Append (hscale);
-		valueControls.Append (spin);
-		valueControls.Append (reset_button);
+		Gtk.EventControllerKey spinButtonKeyController = Gtk.EventControllerKey.New ();
+		spinButtonKeyController.OnKeyReleased += SpinButtonKeyRelease;
 
-		// Main layout
-		SetOrientation (Orientation.Vertical);
-		Spacing = spacing;
+		Gtk.SpinButton spinButton = Gtk.SpinButton.NewWithRange (0, 100, 1);
+		spinButton.CanFocus = true;
+		spinButton.ClimbRate = 1;
+		spinButton.Numeric = true;
+		spinButton.Adjustment!.PageIncrement = 10;
+		spinButton.OnValueChanged += HandleSpinValueChanged;
+		spinButton.SetActivatesDefault (true);
+		spinButton.AddController (spinButtonKeyController);
+
+		Gtk.Button resetButton = Gtk.Button.NewFromIconName (Resources.StandardIcons.GoPrevious);
+		resetButton.WidthRequest = 28;
+		resetButton.HeightRequest = 24;
+		resetButton.CanFocus = true;
+		resetButton.UseUnderline = true;
+		resetButton.OnClicked += HandleResetButtonClicked;
+
+		Gtk.Box valueControls = Gtk.Box.New (Gtk.Orientation.Horizontal, SPACING);
+		valueControls.Append (hScale);
+		valueControls.Append (spinButton);
+		valueControls.Append (resetButton);
+
+		// --- Initialization (Gtk.Box)
+
+		SetOrientation (Gtk.Orientation.Vertical);
+		Spacing = SPACING;
 		Append (labelAndLine);
 		Append (valueControls);
 
-		// ---------------
+		// --- References to keep
 
-		OnRealize += (_, _) => Value = initialValue;
-
-		spin.SetActivatesDefaultImmediate (true);
+		title_label = titleLabel;
+		h_scale = hScale;
+		spin_button = spinButton;
 	}
 
-	private Scale CreateSlider ()
+	private void SpinButtonKeyRelease (
+		Gtk.EventControllerKey sender,
+		Gtk.EventControllerKey.KeyReleasedSignalArgs args)
 	{
-		Scale result = Scale.NewWithRange (Orientation.Horizontal, 2, 64, 1);
-		result.CanFocus = true;
-		result.DrawValue = false;
-		result.Digits = 0;
-		result.ValuePos = PositionType.Top;
-		result.Hexpand = true;
-		result.Halign = Align.Fill;
-		result.OnValueChanged += HandleHscaleValueChanged;
-		return result;
+		if (!double.TryParse (spin_button.GetText (), out double parsed)) return;
+		Gtk.Adjustment adjustment = spin_button.Adjustment!;
+		if (parsed < adjustment.Lower || parsed > adjustment.Upper) return;
+		if (spin_button.Value == parsed) return;
+		spin_button.Value = parsed;
 	}
 
-	private Button CreateResetButton ()
+	public static HScaleSpinButtonWidget New (double initialValue)
 	{
-		Button result = new () {
-			IconName = Resources.StandardIcons.GoPrevious,
-			WidthRequest = 28,
-			HeightRequest = 24,
-			CanFocus = true,
-			UseUnderline = true,
-		};
-		result.OnClicked += HandleButtonClicked;
-		return result;
-	}
-
-	private SpinButton CreateSpin ()
-	{
-		SpinButton result = SpinButton.NewWithRange (0, 100, 1);
-		result.CanFocus = true;
-		result.ClimbRate = 1;
-		result.Numeric = true;
-		result.Adjustment!.PageIncrement = 10;
-		result.OnValueChanged += HandleSpinValueChanged;
-		return result;
+		HScaleSpinButtonWidget widget = NewWithProperties ([]);
+		widget.OnRealize += (_, _) => widget.Value = initialValue;
+		widget.initial_value = initialValue;
+		return widget;
 	}
 
 	public string Label {
@@ -130,8 +130,8 @@ public sealed class HScaleSpinButtonWidget : Box
 		get => max_value;
 		set {
 			max_value = value;
-			hscale.Adjustment!.Upper = value;
-			spin.Adjustment!.Upper = value;
+			h_scale.Adjustment!.Upper = value;
+			spin_button.Adjustment!.Upper = value;
 		}
 	}
 
@@ -139,8 +139,8 @@ public sealed class HScaleSpinButtonWidget : Box
 		get => min_value;
 		set {
 			min_value = value;
-			hscale.Adjustment!.Lower = value;
-			spin.Adjustment!.Lower = value;
+			h_scale.Adjustment!.Lower = value;
+			spin_button.Adjustment!.Lower = value;
 		}
 	}
 
@@ -149,8 +149,8 @@ public sealed class HScaleSpinButtonWidget : Box
 		set {
 			if (value <= 0) return;
 			digits_value = value;
-			hscale.Digits = value;
-			spin.Digits = Convert.ToUInt32 (value);
+			h_scale.Digits = value;
+			spin_button.Digits = Convert.ToUInt32 (value);
 		}
 	}
 
@@ -158,37 +158,37 @@ public sealed class HScaleSpinButtonWidget : Box
 		get => inc_value;
 		set {
 			inc_value = value;
-			hscale.Adjustment!.StepIncrement = value;
-			spin.Adjustment!.StepIncrement = value;
+			h_scale.Adjustment!.StepIncrement = value;
+			spin_button.Adjustment!.StepIncrement = value;
 		}
 	}
 
-	public int ValueAsInt => spin.GetValueAsInt ();
+	public int ValueAsInt => spin_button.GetValueAsInt ();
 
 	public double Value {
-		get => spin.Value;
+		get => spin_button.Value;
 		set {
-			if (spin.Value == value) return;
-			spin.Value = value;
+			if (spin_button.Value == value) return;
+			spin_button.Value = value;
 			OnValueChanged ();
 		}
 	}
 
-	private void HandleHscaleValueChanged (object? sender, EventArgs e)
+	private void HandleHscaleValueChanged (Gtk.Range sender, EventArgs args)
 	{
-		if (spin.Value == hscale.GetValue ()) return;
-		spin.Value = hscale.GetValue ();
+		if (spin_button.Value == h_scale.GetValue ()) return;
+		spin_button.Value = h_scale.GetValue ();
 		OnValueChanged ();
 	}
 
-	private void HandleSpinValueChanged (object? sender, EventArgs e)
+	private void HandleSpinValueChanged (Gtk.SpinButton sender, EventArgs e)
 	{
-		if (hscale.GetValue () == spin.Value) return;
-		hscale.SetValue (spin.Value);
+		if (h_scale.GetValue () == spin_button.Value) return;
+		h_scale.SetValue (spin_button.Value);
 		OnValueChanged ();
 	}
 
-	private void HandleButtonClicked (object? sender, EventArgs e)
+	private void HandleResetButtonClicked (Gtk.Button sender, EventArgs e)
 	{
 		Value = initial_value;
 	}

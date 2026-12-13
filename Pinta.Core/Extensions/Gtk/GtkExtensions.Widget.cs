@@ -25,6 +25,8 @@
 // THE SOFTWARE.
 
 using System;
+using System.Linq;
+using Pinta.Resources;
 
 namespace Pinta.Core;
 
@@ -54,13 +56,40 @@ public static class AdwaitaStyles
 
 partial class GtkExtensions
 {
+	public static Gtk.Box BoxHorizontal (ReadOnlySpan<Gtk.Widget> children)
+		=> Box (BoxStyle.Horizontal, children);
+
+	public static Gtk.Box BoxVertical (ReadOnlySpan<Gtk.Widget> children)
+		=> Box (BoxStyle.Vertical, children);
+
+	public static Gtk.Box Box (
+		BoxStyle style,
+		ReadOnlySpan<Gtk.Widget> children) // TODO: Add 'params' keyword when updated to C#13
+	{
+		Gtk.Box stack = Gtk.Box.New (style.Orientation, style.Spacing ?? 0);
+
+		// --- Optional
+		if (style.CssClass is not null) stack.AddCssClass (style.CssClass);
+
+		stack.AppendMultiple (children);
+
+		return stack;
+	}
+
+	public static void AppendMultiple (
+		this Gtk.Box box,
+		ReadOnlySpan<Gtk.Widget> children) // TODO: Add 'params' keyword when updated to C#13
+	{
+		foreach (var child in children)
+			box.Append (child);
+	}
+
 	/// <summary>
 	/// In GTK4, toolbars are just a Box with a different CSS style class.
 	/// </summary>
 	public static Gtk.Box CreateToolBar ()
 	{
-		Gtk.Box toolbar = new () { Spacing = 0 };
-		toolbar.SetOrientation (Gtk.Orientation.Horizontal);
+		Gtk.Box toolbar = Gtk.Box.New (Gtk.Orientation.Horizontal, spacing: 0);
 		toolbar.AddCssClass (AdwaitaStyles.Toolbar);
 		return toolbar;
 	}
@@ -74,19 +103,30 @@ partial class GtkExtensions
 			box.Remove (child);
 	}
 
+	private static readonly string shortcut_label = Translations.GetString ("Shortcut key");
+	private static readonly string shortcuts_label = Translations.GetString ("Shortcut keys");
+
 	public static Gtk.Button CreateToolBarItem (this Command action, bool force_icon_only = false)
 	{
 		string label = action.ShortLabel ?? action.Label;
-		Gtk.Button button = new () {
-			ActionName = action.FullName,
-			TooltipText = action.Tooltip ?? action.Label,
+
+		string baseTooltip = action.Tooltip ?? action.Label;
+
+		string fullTooltip = action.Shortcuts.Length switch {
+			0 => baseTooltip,
+			1 => $"{baseTooltip}\n{shortcut_label}: {ReadableAcceleratorLabel (action.Shortcuts[0])}",
+			_ => $"{baseTooltip}\n{shortcuts_label}:\n" + string.Join ('\n', action.Shortcuts.Select (s => $"- {ReadableAcceleratorLabel (s)}")),
 		};
 
+		Gtk.Button button = Gtk.Button.New ();
+		button.ActionName = action.FullName;
+		button.TooltipText = fullTooltip;
+
 		if (action.IsImportant && !force_icon_only) {
-			button.Child = new Adw.ButtonContent () {
-				IconName = action.IconName,
-				Label = label
-			};
+			Adw.ButtonContent buttonContent = Adw.ButtonContent.New ();
+			buttonContent.IconName = action.IconName;
+			buttonContent.Label = label;
+			button.Child = buttonContent;
 		} else {
 			button.Label = label;
 			button.IconName = action.IconName;
@@ -102,16 +142,16 @@ partial class GtkExtensions
 
 	public static Gtk.Separator CreateToolBarSeparator ()
 	{
-		Gtk.Separator sep = new ();
+		Gtk.Separator sep = Gtk.Separator.New (Gtk.Orientation.Horizontal);
 		sep.AddCssClass (AdwaitaStyles.Spacer);
 		return sep;
 	}
 
 	public static Gtk.SpinButton CreateToolBarSpinButton (
-	double min,
-	double max,
-	double step,
-	double init_value)
+		double min,
+		double max,
+		double step,
+		double init_value)
 	{
 		Gtk.SpinButton spin = Gtk.SpinButton.NewWithRange (min, max, step);
 		spin.FocusOnClick = false;
@@ -119,10 +159,26 @@ partial class GtkExtensions
 		// After a spin button is edited, return focus to the canvas so that
 		// tools can handle subsequent key events.
 		spin.OnValueChanged += (o, e) => {
-			if (PintaCore.Workspace.HasOpenDocuments)
-				PintaCore.Workspace.ActiveWorkspace.GrabFocusToCanvas ();
+			if (!PintaCore.Workspace.HasOpenDocuments) return;
+			PintaCore.Workspace.ActiveWorkspace.GrabFocusToCanvas ();
 		};
 		return spin;
+	}
+
+	/// <summary>
+	/// Creates a Gtk.MenuButton with the popover configured to show regular nested
+	/// menus rather than sliding menus.
+	/// </summary>
+	public static Gtk.MenuButton CreateMenuButton (Gio.MenuModel model, string iconName, string? tooltip = null)
+	{
+		Gtk.PopoverMenu popover = Gtk.PopoverMenu.NewFromModelFull (model, Gtk.PopoverMenuFlags.Nested);
+
+		Gtk.MenuButton menu = Gtk.MenuButton.New ();
+		menu.Popover = popover;
+		menu.IconName = iconName;
+		menu.TooltipText = tooltip;
+
+		return menu;
 	}
 
 	public static Gtk.Scale CreateToolBarSlider (
@@ -136,6 +192,7 @@ partial class GtkExtensions
 		slider.DrawValue = true;
 		slider.ValuePos = Gtk.PositionType.Left;
 		slider.SetValue (val);
+		slider.SetCssClasses ([Styles.ToolBarScale]);
 		return slider;
 	}
 
@@ -191,6 +248,22 @@ partial class GtkExtensions
 	}
 
 	/// <summary>
+	/// Helper function to return whether the text field of a Gtk.Entry has focus (i.e. is
+	/// currently being edited). Gtk.Entry.HasFocus does not match this.
+	/// </summary>
+	public static bool IsEditingText (this Gtk.Entry entry)
+	{
+		Gtk.Widget? entryText = entry.GetFirstChild ();
+
+		if (entryText is null) {
+			Console.Error.WriteLine ("Failed to find child text widget for Gtk.Entry");
+			return false;
+		}
+
+		return entryText.HasFocus;
+	}
+
+	/// <summary>
 	/// Configures a spin button to immediately activate the default widget after pressing Enter,
 	/// by configuring the editable text field.
 	/// In GTK4, Gtk.SpinButton.SetActivateDefault() requires a second Enter to activate.
@@ -205,7 +278,7 @@ partial class GtkExtensions
 			return;
 
 		// TODO-GTK4 (bindings, unsubmitted) - should be able to cast to a Gtk.Text from Gtk.Editable
-		TextWrapper text = new (editable.Handle, ownedRef: false);
+		Gtk.Text text = (Gtk.Text) GObject.Internal.InstanceWrapper.WrapHandle<Gtk.Text> (editable.Handle.DangerousGetHandle (), ownedRef: false);
 		text.SetActivatesDefault (activates);
 	}
 
@@ -248,13 +321,6 @@ partial class GtkExtensions
 		return result;
 	}
 
-	// TODO-GTK4 (bindings) - structs are not generated (https://github.com/gircore/gir.core/issues/622)
-	public static void GetColor (this Gtk.StyleContext context, out Cairo.Color color)
-	{
-		StyleContextGetColor (context.Handle, out var gdk_color);
-		color = new Cairo.Color (gdk_color.Red, gdk_color.Green, gdk_color.Blue, gdk_color.Alpha);
-	}
-
 	/// <summary>
 	/// Checks whether the mousePos (which is relative to topwidget) is within the area and returns its relative position to the area.
 	/// </summary>
@@ -270,6 +336,34 @@ partial class GtkExtensions
 		if (relPos.X >= 0 && relPos.X <= widget.GetWidth () && relPos.Y >= 0 && relPos.Y <= widget.GetHeight ())
 			return true;
 		return false;
+	}
+
+	/// <summary>
+	/// Helper method for scrolling to the selected item in a list view.
+	/// When a new item is added, immediately scrolling to the end doesn't scroll far enough (likely
+	/// because the widget's size hasn't updated). Performing the scroll after UI events have
+	/// been processed works well.
+	/// </summary>
+	public static void ScrollToSelectedItem (this Gtk.ListView view, Gtk.SingleSelection selection)
+	{
+		GLib.Functions.IdleAdd (GLib.Constants.PRIORITY_LOW, (() => {
+			view.ScrollTo (selection.Selected, Gtk.ListScrollFlags.None, null);
+			return false;
+		}));
+	}
+
+	/// <summary>
+	/// Helper method for displaying a repeated tiling texture.
+	/// </summary>
+	public static void AppendRepeatingTexture (this Gtk.Snapshot snapshot, Gdk.Texture texture, Graphene.Rect bounds)
+	{
+		snapshot.PushRepeat (bounds, childBounds: null);
+
+		Graphene.Rect patternBounds = Graphene.Rect.Alloc ();
+		patternBounds.Init (0, 0, texture.Width, texture.Height);
+		snapshot.AppendTexture (texture, patternBounds);
+
+		snapshot.Pop ();
 	}
 }
 

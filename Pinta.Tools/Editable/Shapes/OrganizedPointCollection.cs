@@ -120,17 +120,17 @@ public sealed class OrganizedPointCollection
 	/// <param name="closestPoint">The position of the closest point.</param>
 	/// <param name="closestDistance">The closest point's distance away from currentPoint.</param>
 	public static void FindClosestPoint (
-		List<ShapeEngine> SEL,
+		IReadOnlyList<ShapeEngine> SEL,
 		PointD currentPoint,
 		out int closestShapeIndex,
 		out int closestPointIndex,
 		out PointD? closestPoint,
-		out double closestDistance)
+		out double closestDistanceSquared)
 	{
 		closestShapeIndex = 0;
 		closestPointIndex = 0;
 		closestPoint = null;
-		closestDistance = double.MaxValue;
+		closestDistanceSquared = double.MaxValue;
 
 		for (int n = 0; n < SEL.Count; ++n) {
 			Dictionary<int, Dictionary<int, List<OrganizedPoint>>> oP = SEL[n].OrganizedPoints.collection;
@@ -162,12 +162,13 @@ public sealed class OrganizedPointCollection
 						continue;
 
 					foreach (var p in ySection) {
-						double currentDistance = p.Position.Distance (currentPoint);
 
-						if (currentDistance >= closestDistance)
+						double currentDistanceSquared = p.Position.DistanceSquared (currentPoint);
+
+						if (currentDistanceSquared >= closestDistanceSquared)
 							continue;
 
-						closestDistance = currentDistance;
+						closestDistanceSquared = currentDistanceSquared;
 
 						closestPointIndex = p.Index;
 						closestShapeIndex = n;

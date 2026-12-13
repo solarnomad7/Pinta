@@ -29,8 +29,8 @@ public sealed class TextTool : BaseTool
 	private RectangleI old_cursor_bounds = RectangleI.Zero;
 
 	//This is used to temporarily store the UserLayer's and TextLayer's previous ImageSurface states.
-	private Cairo.ImageSurface? text_undo_surface;
-	private Cairo.ImageSurface? user_undo_surface;
+	private ImageSurface? text_undo_surface;
+	private ImageSurface? user_undo_surface;
 	private TextEngine? undo_engine;
 	// The last pre-editing string, if pre-editing is active.
 	private string? preedit_string;
@@ -41,25 +41,25 @@ public sealed class TextTool : BaseTool
 	private readonly Gtk.IMMulticontext im_context;
 	private readonly TextLayout layout;
 
-	private static RectangleI CurrentTextBounds {
-		get => PintaCore.Workspace.ActiveDocument.Layers.CurrentUserLayer.TextBounds;
+	private RectangleI CurrentTextBounds {
+		get => workspace.ActiveDocument.Layers.CurrentUserLayer.TextBounds;
 
 		set {
-			PintaCore.Workspace.ActiveDocument.Layers.CurrentUserLayer.PreviousTextBounds = PintaCore.Workspace.ActiveDocument.Layers.CurrentUserLayer.TextBounds;
-			PintaCore.Workspace.ActiveDocument.Layers.CurrentUserLayer.TextBounds = value;
+			workspace.ActiveDocument.Layers.CurrentUserLayer.PreviousTextBounds = workspace.ActiveDocument.Layers.CurrentUserLayer.TextBounds;
+			workspace.ActiveDocument.Layers.CurrentUserLayer.TextBounds = value;
 		}
 	}
 
-	private static TextEngine CurrentTextEngine {
+	private TextEngine CurrentTextEngine {
 		get {
-			if (!PintaCore.Workspace.HasOpenDocuments)
+			if (!workspace.HasOpenDocuments)
 				throw new InvalidOperationException ("Attempting to get CurrentTextEngine when there are no open documents");
 
-			return PintaCore.Workspace.ActiveDocument.Layers.CurrentUserLayer.TextEngine;
+			return workspace.ActiveDocument.Layers.CurrentUserLayer.TextEngine;
 		}
 	}
 
-	private Pinta.Core.TextLayout CurrentTextLayout {
+	private TextLayout CurrentTextLayout {
 		get {
 			if (layout.Engine != CurrentTextEngine)
 				layout.Engine = CurrentTextEngine;
@@ -75,9 +75,6 @@ public sealed class TextTool : BaseTool
 
 	//Store the most recent mouse position.
 	private PointI last_mouse_position = new (0, 0);
-
-	//Whether or not the previous TextTool mouse cursor shown was the normal one.
-	private bool previous_mouse_cursor_normal = true;
 
 	public override string Name
 		=> Translations.GetString ("Text");
@@ -101,15 +98,16 @@ public sealed class TextTool : BaseTool
 
 	protected override bool ShowAntialiasingButton => true;
 
-	private readonly IWorkspaceService workspace;
+	private readonly IChromeService chrome;
 	private readonly IPaletteService palette;
-
-	#region Constructor
-
+	private readonly IWorkspaceService workspace;
 	public TextTool (IServiceProvider services) : base (services)
 	{
-		workspace = services.GetService<IWorkspaceService> ();
+		IChromeService chromeService = services.GetService<IChromeService> ();
+
+		chrome = chromeService;
 		palette = services.GetService<IPaletteService> ();
+		workspace = services.GetService<IWorkspaceService> ();
 
 		im_context = Gtk.IMMulticontext.New ();
 		im_context.OnCommit += OnIMCommit;
@@ -117,17 +115,18 @@ public sealed class TextTool : BaseTool
 		im_context.OnPreeditChanged += OnPreeditChanged;
 		im_context.OnPreeditEnd += OnPreeditEnd;
 
-		layout = new TextLayout ();
+		layout = new TextLayout (chromeService);
 
 		DefaultCursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.Text);
 	}
-	#endregion
 
 	#region ToolBar
 	// NRT - Created by OnBuildToolBar
 	private Gtk.Label font_label = null!;
-	private Gtk.FontButton font_button = null!;
-	private Gtk.ToggleButton bold_btn = null!;
+	private Gtk.FontDialogButton font_button = null!;
+	private ToolBarDropDownButton variant_btn = null!;
+	private Gtk.SpinButton font_size = null!;
+	private ToolBarDropDownButton weight_btn = null!;
 	private Gtk.ToggleButton italic_btn = null!;
 	private Gtk.ToggleButton underscore_btn = null!;
 	private Gtk.ToggleButton left_alignment_btn = null!;
@@ -139,14 +138,8 @@ public sealed class TextTool : BaseTool
 	private Gtk.Separator outline_sep = null!;
 	private Gtk.SpinButton outline_width = null!;
 	private Gtk.Label outline_width_label = null!;
-
-	private const string FONT_SETTING = "text-font";
-	private const string BOLD_SETTING = "text-bold";
-	private const string ITALIC_SETTING = "text-italic";
-	private const string UNDERLINE_SETTING = "text-underline";
-	private const string ALIGNMENT_SETTING = "text-alignment";
-	private const string STYLE_SETTING = "text-style";
-	private const string OUTLINE_WIDTH_SETTING = "text-outline-width";
+	private Gtk.Separator join_sep = null!;
+	private ToolBarDropDownButton join_btn = null!;
 
 	protected override void OnBuildToolBar (Gtk.Box tb)
 	{
@@ -160,51 +153,198 @@ public sealed class TextTool : BaseTool
 		tb.Append (font_label);
 
 		if (font_button == null) {
-			font_button = new Gtk.FontButton {
-				UseSize = false,
-				UseFont = true,
-				CanFocus = false, // Default to Arial if possible.
-				Font = Settings.GetSetting (FONT_SETTING, "Arial 12"),
-			};
+			Gtk.FontDialog fontDialog = Gtk.FontDialog.New ();
+			fontDialog.Modal = true;
 
-			font_button.OnFontSet += HandleFontChanged;
+			font_button = Gtk.FontDialogButton.New (fontDialog);
+			font_button.UseSize = false;
+			font_button.UseFont = true;
+			font_button.CanFocus = false;
+			font_button.Level = Gtk.FontLevel.Family;
+			font_button.FontDesc = Pango.FontDescription.FromString (
+				Settings.GetSetting (SettingNames.TEXT_FONT,
+					Gtk.Settings.GetDefault ()!.GtkFontName!));
+
+			Gtk.FontDialogButton.FontDescPropertyDefinition.Notify (font_button, (_, _) => {
+				HandleFontChanged ();
+			});
 		}
 
 		tb.Append (font_button);
 
 		tb.Append (GtkExtensions.CreateToolBarSeparator ());
 
-		if (bold_btn == null) {
-			bold_btn = new Gtk.ToggleButton {
-				IconName = Pinta.Resources.StandardIcons.FormatTextBold,
-				TooltipText = Translations.GetString ("Bold"),
-				CanFocus = false,
-				Active = Settings.GetSetting (BOLD_SETTING, false),
-			};
-			bold_btn.OnToggled += HandleBoldButtonToggled;
+		if (variant_btn == null) {
+			variant_btn = ToolBarDropDownButton.New ();
+
+			variant_btn.AddItem (
+				// Translators: 'Normal' refers to the font-variant text property
+				Translations.GetString ("Normal"),
+				Pinta.Resources.Icons.TextVariantNormal,
+				Pango.Variant.Normal
+			);
+			variant_btn.AddItem (
+				// Translators: 'Small Caps' refers to the font-variant text property
+				Translations.GetString ("Small Caps"),
+				Pinta.Resources.Icons.TextVariantSmallCaps,
+				Pango.Variant.SmallCaps
+			);
+			variant_btn.AddItem (
+				// Translators: 'All Small Caps' refers to the font-variant text property
+				Translations.GetString ("All Small Caps"),
+				Pinta.Resources.Icons.TextVariantAllSmallCaps,
+				Pango.Variant.AllSmallCaps
+			);
+			variant_btn.AddItem (
+				// Translators: 'Petite Caps' refers to the font-variant text property
+				Translations.GetString ("Petite Caps"),
+				Pinta.Resources.Icons.TextVariantPetiteCaps,
+				Pango.Variant.PetiteCaps
+			);
+			variant_btn.AddItem (
+				// Translators: 'All Petite Caps' refers to the font-variant text property
+				Translations.GetString ("All Petite Caps"),
+				Pinta.Resources.Icons.TextVariantAllPetiteCaps,
+				Pango.Variant.AllPetiteCaps
+			);
+			variant_btn.AddItem (
+				// Translators: 'Unicase' refers to the font-variant text property
+				Translations.GetString ("Unicase"),
+				Pinta.Resources.Icons.TextVariantUnicase,
+				Pango.Variant.Unicase
+			);
+			variant_btn.AddItem (
+				// Translators: 'Title Caps' refers to the font-variant text property
+				Translations.GetString ("Title Caps"),
+				Pinta.Resources.Icons.TextVariantTitleCaps,
+				Pango.Variant.Normal
+			);
+
+			variant_btn.SelectedIndex = Settings.GetSetting (SettingNames.TEXT_VARIANT, 0);
+			variant_btn.SelectedItemChanged += HandleVariantButtonChanged;
 		}
 
-		tb.Append (bold_btn);
+		tb.Append (variant_btn);
+
+		tb.Append (GtkExtensions.CreateToolBarSeparator ());
+
+		if (font_size == null) {
+			Gtk.Adjustment fontSizeAdjustment = Gtk.Adjustment.New (
+				value: PangoExtensions.UnitsToPixels (font_button.FontDesc!.GetSize ()),
+				lower: 1, upper: 2000, stepIncrement: 1, pageIncrement: 0, pageSize: 0);
+
+			font_size = Gtk.SpinButton.New (fontSizeAdjustment, climbRate: 0.0, digits: 0);
+			font_size.TooltipText = Translations.GetString ("Change font size. Shortcut keys: [ ]");
+			font_size.TooltipText = Translations.GetString ("Change font size.") + "\n"
+				   + "\n" + Translations.GetString ("Shortcut keys:")
+				   + "\n" + Translations.GetString ("Press {0} to decrease font size", "\"[\"")
+				   + "\n" + Translations.GetString ("Press {0} to increase font size", "\"]\"");
+			font_size.OnValueChanged += HandleFontSizeChanged;
+		}
+
+		tb.Append (font_size);
+
+		tb.Append (GtkExtensions.CreateToolBarSeparator ());
+
+		if (weight_btn == null) {
+			weight_btn = ToolBarDropDownButton.New ();
+
+			weight_btn.AddItem (
+				// Translators: 'Thin' (100) refers to the font-weight text property
+				Translations.GetString ("Thin") + " 100",
+				Pinta.Resources.Icons.TextExtraLight,
+				Pango.Weight.Thin
+			);
+			weight_btn.AddItem (
+				// Translators: 'Ultralight' (200) refers to the font-weight text property
+				Translations.GetString ("Ultralight") + " 200",
+				Pinta.Resources.Icons.TextExtraLight,
+				Pango.Weight.Ultralight
+			);
+			weight_btn.AddItem (
+				// Translators: 'Light' (300) refers to the font-weight text property
+				Translations.GetString ("Light") + " 300",
+				Pinta.Resources.Icons.TextLight,
+				Pango.Weight.Light
+			);
+			weight_btn.AddItem (
+				// Translators: 'Semilight' (350) refers to the font-weight text property
+				Translations.GetString ("Semilight") + " 350",
+				Pinta.Resources.Icons.TextLight,
+				Pango.Weight.Semilight
+			);
+			weight_btn.AddItem (
+				// Translators: 'Book' (380) refers to the font-weight text property
+				Translations.GetString ("Book") + " 380",
+				Pinta.Resources.Icons.TextNormal,
+				Pango.Weight.Book
+			);
+			weight_btn.AddItem (
+				// Translators: 'Normal' (400) refers to the font-weight text property
+				Translations.GetString ("Normal") + " 400",
+				Pinta.Resources.Icons.TextNormal,
+				Pango.Weight.Normal
+			);
+			weight_btn.AddItem (
+				// Translators: 'Medium' (500) refers to the font-weight text property
+				Translations.GetString ("Medium") + " 500",
+				Pinta.Resources.Icons.TextNormal,
+				Pango.Weight.Medium
+			);
+			weight_btn.AddItem (
+				// Translators: 'Semibold' (600) refers to the font-weight text property
+				Translations.GetString ("Semibold") + " 600",
+				Pinta.Resources.Icons.TextBold,
+				Pango.Weight.Semibold
+			);
+			weight_btn.AddItem (
+				// Translators: 'Bold' (700) refers to the font-weight text property
+				Translations.GetString ("Bold") + " 700",
+				Pinta.Resources.Icons.TextBold,
+				Pango.Weight.Bold
+			);
+			weight_btn.AddItem (
+				// Translators: 'Ultrabold' (800) refers to the font-weight text property
+				Translations.GetString ("Ultrabold") + " 800",
+				Pinta.Resources.Icons.TextExtraBold,
+				Pango.Weight.Ultrabold
+			);
+			weight_btn.AddItem (
+				// Translators: 'Heavy' (900) refers to the font-weight text property
+				Translations.GetString ("Heavy") + " 900",
+				Pinta.Resources.Icons.TextExtraBold,
+				Pango.Weight.Heavy
+			);
+			weight_btn.AddItem (
+				// Translators: 'Ultraheavy' (1000) refers to the font-weight text property
+				Translations.GetString ("Ultraheavy") + " 1000",
+				Pinta.Resources.Icons.TextExtraBold,
+				Pango.Weight.Ultraheavy
+			);
+
+			weight_btn.SelectedIndex = Settings.GetSetting (SettingNames.TEXT_WEIGHT, 5);
+			weight_btn.SelectedItemChanged += HandleWeightButtonToggled;
+		}
+
+		tb.Append (weight_btn);
 
 		if (italic_btn == null) {
-			italic_btn = new Gtk.ToggleButton {
-				IconName = Pinta.Resources.StandardIcons.FormatTextItalic,
-				TooltipText = Translations.GetString ("Italic"),
-				CanFocus = false,
-				Active = Settings.GetSetting (ITALIC_SETTING, false),
-			};
+			italic_btn = Gtk.ToggleButton.New ();
+			italic_btn.IconName = Pinta.Resources.StandardIcons.FormatTextItalic;
+			italic_btn.TooltipText = Translations.GetString ("Italic");
+			italic_btn.CanFocus = false;
+			italic_btn.Active = Settings.GetSetting (SettingNames.TEXT_ITALIC, false);
 			italic_btn.OnToggled += HandleItalicButtonToggled;
 		}
 
 		tb.Append (italic_btn);
 
 		if (underscore_btn == null) {
-			underscore_btn = new Gtk.ToggleButton {
-				IconName = Pinta.Resources.StandardIcons.FormatTextUnderline,
-				TooltipText = Translations.GetString ("Underline"),
-				CanFocus = false,
-				Active = Settings.GetSetting (UNDERLINE_SETTING, false),
-			};
+			underscore_btn = Gtk.ToggleButton.New ();
+			underscore_btn.IconName = Pinta.Resources.StandardIcons.FormatTextUnderline;
+			underscore_btn.TooltipText = Translations.GetString ("Underline");
+			underscore_btn.CanFocus = false;
+			underscore_btn.Active = Settings.GetSetting (SettingNames.TEXT_UNDERLINE, false);
 			underscore_btn.OnToggled += HandleUnderscoreButtonToggled;
 		}
 
@@ -212,39 +352,36 @@ public sealed class TextTool : BaseTool
 
 		tb.Append (GtkExtensions.CreateToolBarSeparator ());
 
-		var alignment = (TextAlignment) Settings.GetSetting (ALIGNMENT_SETTING, (int) TextAlignment.Left);
+		TextAlignment alignment = (TextAlignment) Settings.GetSetting (SettingNames.TEXT_ALIGNMENT, (int) TextAlignment.Left);
 
 		if (left_alignment_btn == null) {
-			left_alignment_btn = new Gtk.ToggleButton {
-				IconName = Pinta.Resources.StandardIcons.FormatJustifyLeft,
-				TooltipText = Translations.GetString ("Left Align"),
-				CanFocus = false,
-				Active = alignment == TextAlignment.Left,
-			};
+			left_alignment_btn = Gtk.ToggleButton.New ();
+			left_alignment_btn.IconName = Pinta.Resources.StandardIcons.FormatJustifyLeft;
+			left_alignment_btn.TooltipText = Translations.GetString ("Left Align");
+			left_alignment_btn.CanFocus = false;
+			left_alignment_btn.Active = alignment == TextAlignment.Left;
 			left_alignment_btn.OnToggled += HandleLeftAlignmentButtonToggled;
 		}
 
 		tb.Append (left_alignment_btn);
 
 		if (center_alignment_btn == null) {
-			center_alignment_btn = new Gtk.ToggleButton {
-				IconName = Pinta.Resources.StandardIcons.FormatJustifyCenter,
-				TooltipText = Translations.GetString ("Center Align"),
-				CanFocus = false,
-				Active = alignment == TextAlignment.Center,
-			};
+			center_alignment_btn = Gtk.ToggleButton.New ();
+			center_alignment_btn.IconName = Pinta.Resources.StandardIcons.FormatJustifyCenter;
+			center_alignment_btn.TooltipText = Translations.GetString ("Center Align");
+			center_alignment_btn.CanFocus = false;
+			center_alignment_btn.Active = alignment == TextAlignment.Center;
 			center_alignment_btn.OnToggled += HandleCenterAlignmentButtonToggled;
 		}
 
 		tb.Append (center_alignment_btn);
 
 		if (right_alignment_btn == null) {
-			right_alignment_btn = new Gtk.ToggleButton {
-				IconName = Pinta.Resources.StandardIcons.FormatJustifyRight,
-				TooltipText = Translations.GetString ("Right Align"),
-				CanFocus = false,
-				Active = alignment == TextAlignment.Right,
-			};
+			right_alignment_btn = Gtk.ToggleButton.New ();
+			right_alignment_btn.IconName = Pinta.Resources.StandardIcons.FormatJustifyRight;
+			right_alignment_btn.TooltipText = Translations.GetString ("Right Align");
+			right_alignment_btn.CanFocus = false;
+			right_alignment_btn.Active = alignment == TextAlignment.Right;
 			right_alignment_btn.OnToggled += HandleRightAlignmentButtonToggled;
 		}
 
@@ -262,15 +399,15 @@ public sealed class TextTool : BaseTool
 		tb.Append (fill_label);
 
 		if (fill_button == null) {
-			fill_button = new ToolBarDropDownButton ();
+			fill_button = ToolBarDropDownButton.New ();
 
 			fill_button.AddItem (Translations.GetString ("Normal"), Pinta.Resources.Icons.FillStyleFill, 0);
 			fill_button.AddItem (Translations.GetString ("Normal and Outline"), Pinta.Resources.Icons.FillStyleOutlineFill, 1);
 			fill_button.AddItem (Translations.GetString ("Outline"), Pinta.Resources.Icons.FillStyleOutline, 2);
 			fill_button.AddItem (Translations.GetString ("Fill Background"), Pinta.Resources.Icons.FillStyleBackground, 3);
 
-			fill_button.SelectedIndex = Settings.GetSetting (STYLE_SETTING, 0);
-			fill_button.SelectedItemChanged += HandleBoldButtonToggled;
+			fill_button.SelectedIndex = Settings.GetSetting (SettingNames.TEXT_STYLE, 0);
+			fill_button.SelectedItemChanged += HandleFillButtonToggled;
 		}
 
 		tb.Append (fill_button);
@@ -287,13 +424,58 @@ public sealed class TextTool : BaseTool
 		tb.Append (outline_width_label);
 
 		if (outline_width == null) {
-			outline_width = GtkExtensions.CreateToolBarSpinButton (1, 1e5, 1, Settings.GetSetting (OUTLINE_WIDTH_SETTING, 2));
-			outline_width.OnValueChanged += HandleFontChanged;
+			outline_width = GtkExtensions.CreateToolBarSpinButton (
+				1,
+				1e5,
+				1,
+				Settings.GetSetting (SettingNames.TEXT_OUTLINE_WIDTH, 2));
+			outline_width.OnValueChanged += (_, __) => HandleFontChanged ();
 		}
 
 		tb.Append (outline_width);
 
-		outline_width.Visible = outline_width_label.Visible = outline_sep.Visible = StrokeText;
+		join_sep ??= GtkExtensions.CreateToolBarSeparator ();
+
+		tb.Append (join_sep);
+
+		if (join_btn == null) {
+			join_btn = ToolBarDropDownButton.New ();
+
+			join_btn.AddItem (
+				// Translators: 'Miter Join' refers to the Cairo.LineJoin property
+				Translations.GetString ("Miter Join"),
+				Pinta.Resources.Icons.JoinMiter,
+				Cairo.LineJoin.Miter
+			);
+			join_btn.AddItem (
+				// Translators: 'Round Join' refers to the Cairo.LineJoin property
+				Translations.GetString ("Round Join"),
+				Pinta.Resources.Icons.JoinRound,
+				Cairo.LineJoin.Round
+			);
+			join_btn.AddItem (
+				// Translators: 'Bevel Join' refers to the Cairo.LineJoin property
+				Translations.GetString ("Bevel Join"),
+				Pinta.Resources.Icons.JoinBevel,
+				Cairo.LineJoin.Bevel
+			);
+
+			join_btn.SelectedIndex = Settings.GetSetting (SettingNames.TEXT_JOIN, 0);
+			join_btn.SelectedItemChanged += HandleJoinButtonToggled;
+		}
+
+		tb.Append (join_btn);
+
+		outline_width.Visible = outline_width_label.Visible = outline_sep.Visible = join_btn.Visible = join_sep.Visible = StrokeText;
+
+		UpdateFont ();
+	}
+
+	private void HandleFontSizeChanged (object? sender, EventArgs e)
+	{
+		var font = font_button.FontDesc!.Copy ()!;
+		font.SetSize (PangoExtensions.UnitsFromPixels (font_size.GetValueAsInt ()));
+		font_button.FontDesc = font;
 
 		UpdateFont ();
 	}
@@ -303,32 +485,47 @@ public sealed class TextTool : BaseTool
 		base.OnSaveSettings (settings);
 
 		if (font_button is not null)
-			settings.PutSetting (FONT_SETTING, font_button.Font!);
+			settings.PutSetting (SettingNames.TEXT_FONT, font_button.FontDesc!.ToString ()!);
 
-		if (bold_btn is not null)
-			settings.PutSetting (BOLD_SETTING, bold_btn.Active);
+		if (variant_btn is not null)
+			settings.PutSetting (SettingNames.TEXT_VARIANT, variant_btn.SelectedIndex);
+
+		if (weight_btn is not null)
+			settings.PutSetting (SettingNames.TEXT_WEIGHT, weight_btn.SelectedIndex);
 
 		if (italic_btn is not null)
-			settings.PutSetting (ITALIC_SETTING, italic_btn.Active);
+			settings.PutSetting (SettingNames.TEXT_ITALIC, italic_btn.Active);
 
 		if (underscore_btn is not null)
-			settings.PutSetting (UNDERLINE_SETTING, underscore_btn.Active);
+			settings.PutSetting (SettingNames.TEXT_UNDERLINE, underscore_btn.Active);
 
 		if (left_alignment_btn is not null)
-			settings.PutSetting (ALIGNMENT_SETTING, (int) Alignment);
+			settings.PutSetting (SettingNames.TEXT_ALIGNMENT, (int) Alignment);
 
 		if (fill_button is not null)
-			settings.PutSetting (STYLE_SETTING, fill_button.SelectedIndex);
+			settings.PutSetting (SettingNames.TEXT_STYLE, fill_button.SelectedIndex);
 
 		if (outline_width is not null)
-			settings.PutSetting (OUTLINE_WIDTH_SETTING, outline_width.GetValueAsInt ());
+			settings.PutSetting (SettingNames.TEXT_OUTLINE_WIDTH, outline_width.GetValueAsInt ());
+
+		if (join_btn is not null)
+			settings.PutSetting (SettingNames.TEXT_JOIN, join_btn.SelectedIndex);
 	}
 
-	private void HandleFontChanged (object? sender, EventArgs e)
+	private void HandleFontChanged ()
 	{
+		var font = font_button.FontDesc!.Copy ()!;
+		font.SetSize (PangoExtensions.UnitsFromPixels (font_size.GetValueAsInt ()));
+		font_button.FontDesc = font;
+
 		if (workspace.HasOpenDocuments)
 			workspace.ActiveDocument.Workspace.GrabFocusToCanvas ();
 
+		UpdateFont ();
+	}
+
+	private void HandleVariantButtonChanged (object? sender, EventArgs e)
+	{
 		UpdateFont ();
 	}
 
@@ -396,10 +593,20 @@ public sealed class TextTool : BaseTool
 		UpdateFont ();
 	}
 
-	private void HandleBoldButtonToggled (object? sender, EventArgs e)
+	private void HandleWeightButtonToggled (object? sender, EventArgs e)
 	{
-		outline_width.Visible = outline_width_label.Visible = outline_sep.Visible = StrokeText;
+		UpdateFont ();
+	}
 
+	private void HandleFillButtonToggled (object? sender, EventArgs e)
+	{
+		outline_width.Visible = outline_width_label.Visible = outline_sep.Visible = join_btn.Visible = join_sep.Visible = StrokeText;
+
+		UpdateFont ();
+	}
+
+	private void HandleJoinButtonToggled (object? sender, EventArgs e)
+	{
 		UpdateFont ();
 	}
 
@@ -417,8 +624,9 @@ public sealed class TextTool : BaseTool
 	{
 		if (workspace.HasOpenDocuments) {
 
-			var font = font_button.GetFontDesc ()!.Copy ()!; // NRT: Only nullable when nullptr is passed.
-			font.SetWeight (bold_btn.Active ? Pango.Weight.Bold : Pango.Weight.Normal);
+			var font = font_button.FontDesc!.Copy ()!; // NRT: Only nullable when nullptr is passed.
+			font.SetVariant ((Pango.Variant) variant_btn.SelectedItem.GetTagOrDefault (Pango.Variant.Normal));
+			font.SetWeight ((Pango.Weight) weight_btn.SelectedItem.GetTagOrDefault (Pango.Weight.Normal));
 			font.SetStyle (italic_btn.Active ? Pango.Style.Italic : Pango.Style.Normal);
 
 			CurrentTextEngine.SetFont (font, Alignment, underscore_btn.Active);
@@ -430,10 +638,9 @@ public sealed class TextTool : BaseTool
 
 	private void UpdateTextEngineColor ()
 	{
-		if (PintaCore.Workspace.HasOpenDocuments) {
-			CurrentTextEngine.PrimaryColor = palette.PrimaryColor;
-			CurrentTextEngine.SecondaryColor = palette.SecondaryColor;
-		}
+		if (!workspace.HasOpenDocuments) return;
+		CurrentTextEngine.PrimaryColor = palette.PrimaryColor;
+		CurrentTextEngine.SecondaryColor = palette.SecondaryColor;
 	}
 
 	private int OutlineWidth
@@ -498,7 +705,7 @@ public sealed class TextTool : BaseTool
 
 		switch (e.MouseButton) {
 			case MouseButton.Right:
-				HandleRightClick (e);
+				HandleRightClick (document, e);
 				break;
 			case MouseButton.Left:
 				HandleLeftClick (document, e);
@@ -572,20 +779,21 @@ public sealed class TextTool : BaseTool
 				FinalizeText ();
 			}
 
-			if (!is_editing) {
-				// Start editing at the cursor location
-				click_point = pt;
-				CurrentTextEngine.Clear ();
-				UpdateFont ();
-				click_point = click_point with { Y = click_point.Y - (CurrentTextLayout.FontHeight / 2) };
-				CurrentTextEngine.Origin = click_point;
-				StartEditing ();
-				RedrawText (true, true);
-			}
+			if (is_editing)
+				return;
+
+			// Start editing at the cursor location
+			click_point = pt;
+			CurrentTextEngine.Clear ();
+			UpdateFont ();
+			click_point = click_point with { Y = click_point.Y - (CurrentTextLayout.FontHeight / 2) };
+			CurrentTextEngine.Origin = click_point;
+			StartEditing ();
+			RedrawText (true, true);
 		}
 	}
 
-	private void HandleRightClick (ToolMouseEventArgs e)
+	private void HandleRightClick (Document document, ToolMouseEventArgs e)
 	{
 		// A right click allows you to move the text around
 
@@ -597,7 +805,7 @@ public sealed class TextTool : BaseTool
 		start_click_point = click_point;
 
 		//Change the cursor to indicate that the text is being dragged.
-		SetCursor (cursor_move);
+		UpdateMouseCursor (document);
 	}
 
 	protected override void OnMouseMove (Document document, ToolMouseEventArgs e)
@@ -634,45 +842,32 @@ public sealed class TextTool : BaseTool
 
 		RedrawText (false, true);
 		tracking = false;
-		SetCursor (null);
+		UpdateMouseCursor (document);
 	}
 
 	private void UpdateMouseCursor (Document document)
 	{
+		if (tracking) {
+			SetCursor (cursor_move);
+			return;
+		}
+
 		//Whether or not to show the normal text cursor.
-		bool showNormalCursor = false;
+		Gdk.Cursor newCursor = cursor_invalid;
 
 		if (ctrl_key && workspace.HasOpenDocuments) {
 			//Go through every UserLayer.
 			foreach (UserLayer ul in document.Layers.UserLayers) {
-				//Check each UserLayer's editable text boundaries to see if they contain the mouse position.
-				if (ul.TextBounds.Contains (last_mouse_position)) {
-					//The mouse is over editable text.
-					showNormalCursor = true;
-				}
-
+				if (!ul.TextBounds.Contains (last_mouse_position)) continue; //Check each UserLayer's editable text boundaries to see if they contain the mouse position.
+				newCursor = DefaultCursor; //The mouse is over editable text.
 			}
 		} else {
-			showNormalCursor = true;
+			newCursor = DefaultCursor;
 		}
 
-		if (showNormalCursor) {
-			if (!previous_mouse_cursor_normal) {
-				SetCursor (DefaultCursor);
-
-				previous_mouse_cursor_normal = showNormalCursor;
-
-				if (workspace.HasOpenDocuments)
-					RedrawText (is_editing, true);
-			}
-		} else {
-			if (previous_mouse_cursor_normal) {
-				SetCursor (cursor_invalid);
-
-				previous_mouse_cursor_normal = showNormalCursor;
-
-				RedrawText (is_editing, true);
-			}
+		if (newCursor != CurrentCursor) {
+			SetCursor (newCursor);
+			RedrawText (is_editing, true);
 		}
 	}
 	#endregion
@@ -710,7 +905,7 @@ public sealed class TextTool : BaseTool
 
 				switch (e.Key.Value) {
 					case Gdk.Constants.KEY_BackSpace:
-						CurrentTextEngine.PerformBackspace ();
+						CurrentTextEngine.PerformBackspace (e.IsControlPressed);
 						break;
 
 					case Gdk.Constants.KEY_Delete:
@@ -774,14 +969,15 @@ public sealed class TextTool : BaseTool
 								italic_btn.Toggle ();
 								UpdateFont ();
 							} else if (e.Key.Value == Gdk.Constants.KEY_b) {
-								bold_btn.Toggle ();
+								// If current font-weight is Bold (8) or bolder, set to Normal (5). Otherwise, set to Bold (8).
+								weight_btn.SelectedIndex = weight_btn.SelectedIndex > 7 ? 5 : 8;
 								UpdateFont ();
 							} else if (e.Key.Value == Gdk.Constants.KEY_u) {
 								underscore_btn.Toggle ();
 								UpdateFont ();
 							} else if (e.Key.Value == Gdk.Constants.KEY_a) {
 								// Select all of the text.
-								CurrentTextEngine.PerformHome (false, false);
+								CurrentTextEngine.PerformHome (true, false);
 								CurrentTextEngine.PerformEnd (true, true);
 							} else {
 								//Ignore command shortcut.
@@ -798,6 +994,15 @@ public sealed class TextTool : BaseTool
 
 			if (keyHandled)
 				RedrawText (true, true);
+		} else {
+			switch (e.Key.Value) {
+				case Gdk.Constants.KEY_bracketleft:
+					font_size.Adjustment!.Value--;
+					return true;
+				case Gdk.Constants.KEY_bracketright:
+					font_size.Adjustment!.Value++;
+					return true;
+			}
 		}
 
 		return keyHandled;
@@ -805,11 +1010,12 @@ public sealed class TextTool : BaseTool
 
 	protected override bool OnKeyUp (Document document, ToolKeyEventArgs e)
 	{
-		if (e.Key.IsControlKey () || e.IsControlPressed) {
-			ctrl_key = false;
+		if (!e.Key.IsControlKey () && !e.IsControlPressed)
+			return false;
 
-			UpdateMouseCursor (document);
-		}
+		ctrl_key = false;
+
+		UpdateMouseCursor (document);
 		return false;
 	}
 
@@ -861,7 +1067,7 @@ public sealed class TextTool : BaseTool
 	{
 		// Remove the previous preedit string.
 		for (int i = 0; i < preedit_string?.Length; ++i)
-			CurrentTextEngine.PerformBackspace ();
+			CurrentTextEngine.PerformBackspace (false);
 
 		// Insert the new string.
 		preedit_string = updated;
@@ -927,6 +1133,7 @@ public sealed class TextTool : BaseTool
 			//Create a new TextHistoryItem so that the committing of text can be undone.
 			doc.History.PushNewItem (
 				new TextHistoryItem (
+					workspace,
 					Icon,
 					Name,
 					text_undo_surface.Clone (),
@@ -971,14 +1178,17 @@ public sealed class TextTool : BaseTool
 	/// <param name="useTextLayer">Whether or not to use the TextLayer (as opposed to the Userlayer).</param>
 	private void RedrawText (bool showCursor, bool useTextLayer)
 	{
-		RectangleI r = CurrentTextLayout.GetLayoutBounds ();
-		r = r.Inflated (10 + OutlineWidth, 10 + OutlineWidth);
+		RectangleI r =
+			CurrentTextLayout
+			.GetLayoutBounds ()
+			.Inflated (10 + OutlineWidth, 10 + OutlineWidth);
+
 		InflateAndInvalidate (r);
 		CurrentTextBounds = r;
 
 		RectangleI cursorBounds = RectangleI.Zero;
 
-		Cairo.ImageSurface surf;
+		ImageSurface surf;
 
 		if (!useTextLayer) {
 			//Draw text on the current UserLayer's surface as finalized text.
@@ -990,28 +1200,34 @@ public sealed class TextTool : BaseTool
 			ClearTextLayer ();
 		}
 
-		using Cairo.Context g = new (surf);
+		using Context g = new (surf);
 
-		var options = new Cairo.FontOptions ();
+		FontOptions options = new ();
 
 		if (UseAntialiasing) {
-			// Adjusts antialiasing JUST for the outline brush
-			g.Antialias = Cairo.Antialias.Gray;
-			// Adjusts antialiasing for PangoCairo's text draw function
-			options.Antialias = Antialias.Gray;
+			g.Antialias = Antialias.Gray; // Adjusts antialiasing JUST for the outline brush
+			options.Antialias = Antialias.Gray; // Adjusts antialiasing for PangoCairo's text draw function
 		} else {
-			g.Antialias = Cairo.Antialias.None;
+			g.Antialias = Antialias.None;
 			options.Antialias = Antialias.None;
 		}
 
 		g.Save ();
-		PangoCairo.Functions.ContextSetFontOptions (PintaCore.Chrome.MainWindow.GetPangoContext (), options);
+		PangoCairo.Functions.ContextSetFontOptions (chrome.MainWindow.GetPangoContext (), options);
 
 
 		// Show selection if on text layer
+
 		if (useTextLayer) {
+
 			// Selected Text
-			Cairo.Color c = new Cairo.Color (0.7, 0.8, 0.9, 0.5);
+
+			Color c = new (
+				R: 0.7,
+				G: 0.8,
+				B: 0.9,
+				A: 0.5);
+
 			foreach (RectangleI rect in CurrentTextLayout.GetSelectionRectangles ())
 				g.FillRectangle (rect.ToDouble (), c);
 		}
@@ -1024,34 +1240,36 @@ public sealed class TextTool : BaseTool
 
 		//Fill in background
 		if (BackgroundFill) {
-			using Cairo.Context g2 = new (surf);
+			using Context g2 = new (surf);
 			selection?.Clip (g2);
-
 			g2.FillRectangle (CurrentTextLayout.GetLayoutBounds ().ToDouble (), CurrentTextEngine.SecondaryColor);
 		}
 
-		// Draw the text
-		if (FillText)
+		// Draws the text stroke
+		if (StrokeText) {
+			g.SetSourceColor (FillText ? CurrentTextEngine.SecondaryColor : CurrentTextEngine.PrimaryColor);
+			g.LineWidth = OutlineWidth;
+			g.LineJoin = (Cairo.LineJoin) join_btn.SelectedIndex;
+
+			PangoCairo.Functions.LayoutPath (g, CurrentTextLayout.Layout);
+			g.Stroke ();
+
+			// Position resets after g.Stroke ();
+			if (FillText) {
+				g.MoveTo (CurrentTextEngine.Origin.X, CurrentTextEngine.Origin.Y);
+				g.SetSourceColor (CurrentTextEngine.PrimaryColor);
+			}
+		}
+
+		// Draws the text fill
+		if (FillText) {
 			PangoCairo.Functions.ShowLayout (g, CurrentTextLayout.Layout);
-
-		if (FillText && StrokeText) {
-			g.SetSourceColor (CurrentTextEngine.SecondaryColor);
-			g.LineWidth = OutlineWidth;
-
-			PangoCairo.Functions.LayoutPath (g, CurrentTextLayout.Layout);
-			g.Stroke ();
-		} else if (StrokeText) {
-			g.SetSourceColor (CurrentTextEngine.PrimaryColor);
-			g.LineWidth = OutlineWidth;
-
-			PangoCairo.Functions.LayoutPath (g, CurrentTextLayout.Layout);
-			g.Stroke ();
 		}
 
 		if (showCursor) {
 
-			var loc = CurrentTextLayout.GetCursorLocation ();
-			var color = CurrentTextEngine.PrimaryColor;
+			RectangleI loc = CurrentTextLayout.GetCursorLocation ();
+			Color color = CurrentTextEngine.PrimaryColor;
 
 			g.DrawLine (
 				new PointD (loc.X, loc.Y),
@@ -1066,6 +1284,7 @@ public sealed class TextTool : BaseTool
 
 
 		if (useTextLayer && (is_editing || ctrl_key) && !CurrentTextEngine.IsEmpty ()) {
+
 			//Draw the text edit rectangle.
 
 			g.Save ();
@@ -1076,11 +1295,11 @@ public sealed class TextTool : BaseTool
 
 			g.LineWidth = 1;
 
-			g.SetSourceColor (new Cairo.Color (1, 1, 1));
+			g.SetSourceColor (new Color (1, 1, 1));
 			g.StrokePreserve ();
 
 			g.SetDash ([2, 4], 0);
-			g.SetSourceColor (new Cairo.Color (1, .1, .2));
+			g.SetSourceColor (new Color (1, .1, .2));
 
 			g.Stroke ();
 
@@ -1113,8 +1332,8 @@ public sealed class TextTool : BaseTool
 		Document doc = workspace.ActiveDocument;
 
 		//Create a backup of everything before redrawing the text and etc.
-		Cairo.ImageSurface oldTextSurface = doc.Layers.CurrentUserLayer.TextLayer.Layer.Surface.Clone ();
-		Cairo.ImageSurface oldUserSurface = doc.Layers.CurrentUserLayer.Surface.Clone ();
+		ImageSurface oldTextSurface = doc.Layers.CurrentUserLayer.TextLayer.Layer.Surface.Clone ();
+		ImageSurface oldUserSurface = doc.Layers.CurrentUserLayer.Surface.Clone ();
 		TextEngine oldTextEngine = CurrentTextEngine.Clone ();
 
 		//Draw the text onto the UserLayer (without the cursor) rather than the TextLayer.
@@ -1130,6 +1349,7 @@ public sealed class TextTool : BaseTool
 		//Create a new TextHistoryItem so that the finalization of the text can be undone. Construct
 		//it on the spot so that it is more memory efficient if the changes are small.
 		TextHistoryItem hist = new (
+			workspace,
 			Icon,
 			FinalizeName,
 			oldTextSurface,
@@ -1167,10 +1387,11 @@ public sealed class TextTool : BaseTool
 
 	protected override bool OnHandleUndo (Document document)
 	{
-		if (is_editing) {
-			// commit a history item to let the undo action undo text history item
-			StopEditing (false);
-		}
+		if (!is_editing)
+			return false;
+
+		// commit a history item to let the undo action undo text history item
+		StopEditing (false);
 
 		return false;
 	}
@@ -1178,14 +1399,13 @@ public sealed class TextTool : BaseTool
 	protected override bool OnHandleRedo (Document document)
 	{
 		//Rather than redoing something, if the text has been edited then simply commit and do not redo.
-		if (is_editing && CurrentTextEngine.State == TextMode.Uncommitted) {
-			//Commit a new TextHistoryItem.
-			StopEditing (false);
+		if (!is_editing || CurrentTextEngine.State != TextMode.Uncommitted)
+			return false;
 
-			return true;
-		}
+		//Commit a new TextHistoryItem.
+		StopEditing (false);
 
-		return false;
+		return true;
 	}
 
 	#endregion
@@ -1197,12 +1417,11 @@ public sealed class TextTool : BaseTool
 		if (!is_editing)
 			return false;
 
-		if (await CurrentTextEngine.PerformPaste (cb)) {
-			RedrawText (true, true);
-			return true;
-		}
+		if (!await CurrentTextEngine.PerformPaste (cb))
+			return false;
 
-		return false;
+		RedrawText (true, true);
+		return true;
 	}
 
 	protected override bool OnHandleCopy (Document document, Gdk.Clipboard cb)

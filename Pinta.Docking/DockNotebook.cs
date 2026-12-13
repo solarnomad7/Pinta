@@ -1,19 +1,19 @@
-//  
+//
 // Author:
 //       Cameron White <cameronwhite91@gmail.com>
-// 
+//
 // Copyright (c) 2020 Cameron White
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,73 +25,90 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using Gtk;
 using Pinta.Core;
 
 namespace Pinta.Docking;
 
-public sealed class TabClosedEventArgs : CancelEventArgs
+public sealed class TabClosedEventArgs (IDockNotebookItem item) : CancelEventArgs
 {
-	public TabClosedEventArgs (IDockNotebookItem item) { Item = item; }
-
-	public IDockNotebookItem Item { get; }
+	public IDockNotebookItem Item { get; } = item;
 }
 
-public sealed class TabEventArgs : EventArgs
+public sealed class TabEventArgs (IDockNotebookItem? item) : EventArgs
 {
-	public TabEventArgs (IDockNotebookItem? item) { Item = item; }
-
-	public IDockNotebookItem? Item { get; }
+	public IDockNotebookItem? Item { get; } = item;
 }
 
-public sealed class DockNotebook : Box
+[GObject.Subclass<Gtk.Box>]
+public sealed partial class DockNotebook
 {
-	private readonly Adw.TabView tab_view = new ();
-	private readonly Adw.TabBar tab_bar = new ();
+	private Adw.TabView tab_view;
+	private Adw.TabBar tab_bar;
 	private readonly HashSet<IDockNotebookItem> items = [];
 
-	public DockNotebook ()
+	[MemberNotNull (nameof (tab_view))]
+	[MemberNotNull (nameof (tab_bar))]
+	partial void Initialize ()
 	{
-		SetOrientation (Orientation.Vertical);
+		Adw.TabView tabView = Adw.TabView.New ();
+		tabView.Vexpand = true;
+		tabView.Valign = Gtk.Align.Fill;
+		tabView.OnClosePage += TabView_OnClosePage;
 
-		tab_bar.SetView (tab_view);
-		tab_bar.Autohide = true;
-		tab_bar.AddCssClass (AdwaitaStyles.Inline);
-		tab_bar.ExpandTabs = true;
+		Adw.TabBar tabBar = Adw.TabBar.New ();
+		tabBar.SetView (tabView);
+		tabBar.Autohide = true;
+		tabBar.AddCssClass (AdwaitaStyles.Inline);
+		tabBar.ExpandTabs = true;
 
-		tab_view.Vexpand = true;
-		tab_view.Valign = Align.Fill;
+		// --- Initialization (Gtk.Box)
 
-		Append (tab_bar);
-		Append (tab_view);
+		SetOrientation (Gtk.Orientation.Vertical);
+
+		Append (tabBar);
+		Append (tabView);
+
+		// --- References to keep
+
+		tab_view = tabView;
+		tab_bar = tabBar;
+
+		// --- Further initialization
 
 		// Emit an event when the current tab is changed.
-		// This requires listening to the selected-page property change.
-		tab_view.OnNotify += (o, e) => {
-			if (e.Pspec.GetName () != "selected-page")
-				return;
+		Adw.TabView.SelectedPagePropertyDefinition.Notify (tabView, TabView_TabChanged);
+	}
 
-			var page = tab_view.SelectedPage;
-			IDockNotebookItem? item = FindItemForPage (page);
-			ActiveTabChanged?.Invoke (this, new TabEventArgs (item));
-		};
+	public static DockNotebook New () => NewWithProperties ([]);
 
+	private void TabView_TabChanged (GObject.Object _, NotifySignalArgs __)
+	{
+		Adw.TabPage? page = tab_view.SelectedPage;
+		IDockNotebookItem? item = FindItemForPage (page);
+		ActiveTabChanged?.Invoke (this, new TabEventArgs (item));
+	}
+
+	private bool TabView_OnClosePage (Adw.TabView _, Adw.TabView.ClosePageSignalArgs args)
+	{
 		// Prompt the user to save unsaved changes before closing.
-		tab_view.OnClosePage += (o, e) => {
-			var page = e.Page;
-			IDockNotebookItem item = FindItemForPage (page)!;
 
-			var close_args = new TabClosedEventArgs (item);
-			TabClosed?.Invoke (this, close_args);
+		Adw.TabPage page = args.Page;
 
-			tab_view.ClosePageFinish (page, !close_args.Cancel);
-			if (!close_args.Cancel)
-				items.Remove (item);
+		IDockNotebookItem item = FindItemForPage (page)!;
 
-			// Prevent the default close handler from running.
-			return Gdk.Constants.EVENT_STOP;
-		};
+		TabClosedEventArgs close_args = new (item);
+
+		TabClosed?.Invoke (this, close_args);
+
+		tab_view.ClosePageFinish (page, !close_args.Cancel);
+
+		if (!close_args.Cancel)
+			items.Remove (item);
+
+		// Prevent the default close handler from running.
+		return Gdk.Constants.EVENT_STOP;
 	}
 
 	/// <summary>
@@ -150,7 +167,7 @@ public sealed class DockNotebook : Box
 
 	public void RemoveTab (IDockNotebookItem item)
 	{
-		var page = tab_view.GetPage (item.Widget);
+		Adw.TabPage page = tab_view.GetPage (item.Widget);
 		tab_view.ClosePage (page);
 		items.Remove (item);
 	}

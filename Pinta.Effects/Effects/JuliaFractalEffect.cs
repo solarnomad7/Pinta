@@ -11,7 +11,6 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -35,30 +34,26 @@ public sealed class JuliaFractalEffect : BaseEffect
 	public JuliaFractalData Data
 		=> (JuliaFractalData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
 	private readonly IPaletteService palette;
-	private readonly IWorkspaceService workspace;
 	public JuliaFractalEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		palette = services.GetService<IPaletteService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new JuliaFractalData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	// Algorithm Code Ported From PDN
 
 	private static readonly Julia fractal = new (maxSquared: 10_000);
 
-	protected override void Render (ImageSurface src, ImageSurface dst, RectangleI roi)
+	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
 	{
-		JuliaSettings settings = CreateSettings (dst);
-		Span<ColorBgra> dst_data = dst.GetPixelData ();
+		JuliaSettings settings = CreateSettings (destination);
+		Span<ColorBgra> destinationData = destination.GetPixelData ();
 		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, settings.canvasSize))
-			dst_data[pixel.memoryOffset] = GetPixelColor (settings, pixel.coordinates);
+			destinationData[pixel.memoryOffset] = GetPixelColor (settings, pixel.coordinates);
 	}
 
 	private sealed record JuliaSettings (
@@ -69,34 +64,38 @@ public sealed class JuliaFractalEffect : BaseEffect
 		double aspect,
 		int count,
 		double invCount,
-		RadiansAngle angleTheta,
+		Matrix3x2D rotation,
 		int factor,
-		ColorGradient colorGradient);
-	private JuliaSettings CreateSettings (ImageSurface dst)
+		ColorGradient<ColorBgra> colorGradient);
+	private JuliaSettings CreateSettings (ImageSurface destination)
 	{
-		Size canvasSize = dst.GetSize ();
-		var count = Data.Quality * Data.Quality + 1;
+		// Reference to effect data, to prevent repeated casting
+		// TODO: Remove if and when reading the property doesn't require casting
+		var data = Data;
+
+		Size canvasSize = destination.GetSize ();
+		int count = data.Quality * data.Quality + 1;
 
 		var baseGradient =
 			GradientHelper
 			.CreateBaseGradientForEffect (
 				palette,
-				Data.ColorSchemeSource,
-				Data.ColorScheme,
-				Data.ColorSchemeSeed)
-			.Resized (0, 1023);
+				data.ColorSchemeSource,
+				data.ColorScheme,
+				data.ColorSchemeSeed)
+			.Resized (NumberRange.Create<double> (0, 1023));
 
 		return new (
 			canvasSize: canvasSize,
 			invH: 1.0 / canvasSize.Height,
-			invZoom: 1.0 / Data.Zoom,
-			invQuality: 1.0 / Data.Quality,
+			invZoom: 1.0 / data.Zoom,
+			invQuality: 1.0 / data.Quality,
 			aspect: canvasSize.Height / (double) canvasSize.Width,
 			count: count,
 			invCount: 1.0 / count,
-			angleTheta: Data.Angle.ToRadians (),
-			factor: Data.Factor,
-			colorGradient: Data.ReverseColorScheme ? baseGradient.Reversed () : baseGradient
+			rotation: Matrix3x2D.CreateRotation (data.Angle.ToRadians ()),
+			factor: data.Factor,
+			colorGradient: data.ReverseColorScheme ? baseGradient.Reversed () : baseGradient
 		);
 	}
 
@@ -105,67 +104,59 @@ public sealed class JuliaFractalEffect : BaseEffect
 
 	private static ColorBgra GetPixelColor (JuliaSettings settings, PointI target)
 	{
-		int r = 0;
-		int g = 0;
-		int b = 0;
-		int a = 0;
+		double baseTransfX = 2.0 * target.X - settings.canvasSize.Width;
+		double baseTransfY = 2.0 * target.Y - settings.canvasSize.Height;
 
-		for (double i = 0; i < settings.count; i++) {
+		ColorBgra.Blender aggregate = new ();
 
-			double u = (2.0 * target.X - settings.canvasSize.Width + (i * settings.invCount)) * settings.invH;
-			double v = (2.0 * target.Y - settings.canvasSize.Height + ((i * settings.invQuality) % 1)) * settings.invH;
+		for (int i = 0; i < settings.count; i++) {
 
-			RadiansAngle theta = new (Math.Atan2 (v, u));
-			RadiansAngle thetaP = theta + settings.angleTheta;
+			PointD transformed = new (
+				X: (baseTransfX + (i * settings.invCount)) * settings.invH,
+				Y: (baseTransfY + ((i * settings.invQuality) % 1)) * settings.invH);
 
-			double radius = Math.Sqrt ((u * u) + (v * v));
-
-			double uP = radius * Math.Cos (thetaP.Radians);
-			double vP = radius * Math.Sin (thetaP.Radians);
+			PointD p = transformed.Transformed (settings.rotation);
 
 			PointD jLoc = new (
-				X: (uP - vP * settings.aspect) * settings.invZoom,
-				Y: (vP + uP * settings.aspect) * settings.invZoom);
+				X: (p.X - p.Y * settings.aspect) * settings.invZoom,
+				Y: (p.Y + p.X * settings.aspect) * settings.invZoom);
 
 			double j = fractal.Compute (jLoc, Jr, Ji);
 
-			double c = settings.factor * j;
+			double c = Math.Clamp (
+				settings.factor * j,
+				settings.colorGradient.Range.Lower,
+				settings.colorGradient.Range.Upper);
 
-			double clamped_c = Math.Clamp (c, settings.colorGradient.StartPosition, settings.colorGradient.EndPosition);
-
-			ColorBgra colorAddend = settings.colorGradient.GetColor (clamped_c);
-
-			b += colorAddend.B;
-			g += colorAddend.G;
-			r += colorAddend.R;
-			a += colorAddend.A;
+			aggregate += settings.colorGradient.GetColor (c);
 		}
 
-		return ColorBgra.FromBgra (
-			b: Utility.ClampToByte (b / settings.count),
-			g: Utility.ClampToByte (g / settings.count),
-			r: Utility.ClampToByte (r / settings.count),
-			a: Utility.ClampToByte (a / settings.count));
+		return aggregate.Blend ();
 	}
 
 	public sealed class JuliaFractalData : EffectData
 	{
-		[Caption ("Factor"), MinimumValue (1), MaximumValue (10)]
+		[Caption ("Factor")]
+		[MinimumValue (1), MaximumValue (10)]
 		public int Factor { get; set; } = 4;
 
-		[Caption ("Quality"), MinimumValue (1), MaximumValue (5)]
+		[Caption ("Quality")]
+		[MinimumValue (1), MaximumValue (5)]
 		public int Quality { get; set; } = 2;
 
-		[Caption ("Zoom"), MinimumValue (0), MaximumValue (50)]
+		[Caption ("Zoom")]
+		[MinimumValue (0), MaximumValue (50), IncrementValue (0.5)]
 		public double Zoom { get; set; } = 1;
 
 		[Caption ("Color Scheme Source")]
 		public ColorSchemeSource ColorSchemeSource { get; set; } = ColorSchemeSource.PresetGradient;
 
 		[Caption ("Color Scheme")]
+		[VisibleWhen (nameof (ShowColorScheme))]
 		public PresetGradients ColorScheme { get; set; } = PresetGradients.Bonfire;
 
 		[Caption ("Random Color Scheme Seed")]
+		[VisibleWhen (nameof (ShowColorSchemeSeed))]
 		public RandomSeed ColorSchemeSeed { get; set; } = new (0);
 
 		[Caption ("Reverse Color Scheme")]
@@ -173,5 +164,11 @@ public sealed class JuliaFractalEffect : BaseEffect
 
 		[Caption ("Angle")]
 		public DegreesAngle Angle { get; set; } = new (0);
+
+		[Skip]
+		public bool ShowColorScheme => ColorSchemeSource == ColorSchemeSource.PresetGradient;
+
+		[Skip]
+		public bool ShowColorSchemeSeed => ColorSchemeSource == ColorSchemeSource.Random;
 	}
 }

@@ -11,13 +11,12 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class OutlineEdgeEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsStylizeOutline;
+	public override string Icon => Resources.Icons.EffectsStylizeOutline;
 
 	public sealed override bool IsTileable => true;
 
@@ -29,17 +28,13 @@ public sealed class OutlineEdgeEffect : BaseEffect
 
 	public OutlineEdgeData Data => (OutlineEdgeData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-	public OutlineEdgeEffect (IServiceProvider services)
+	public OutlineEdgeEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new OutlineEdgeData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	// Algorithm Code Ported From PDN
 	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
@@ -131,10 +126,12 @@ public sealed class OutlineEdgeEffect : BaseEffect
 
 	public sealed class OutlineEdgeData : EffectData
 	{
-		[Caption ("Thickness"), MinimumValue (1), MaximumValue (200)]
+		[Caption ("Thickness")]
+		[MinimumValue (1), MaximumValue (200)]
 		public int Thickness { get; set; } = 3;
 
-		[Caption ("Intensity"), MinimumValue (0), MaximumValue (100)]
+		[Caption ("Intensity")]
+		[MinimumValue (0), MaximumValue (100)]
 		public int Intensity { get; set; } = 50;
 
 		[Skip]

@@ -30,6 +30,20 @@ internal sealed class RectangleTests
 		Assert.That (built.Top, Is.EqualTo (t));
 		Assert.That (built.Right, Is.EqualTo (r));
 		Assert.That (built.Bottom, Is.EqualTo (b));
+
+		Assert.That (RectangleD.FromLTRB (l, t, r, b), Is.EqualTo (built.ToDouble ()));
+	}
+
+	[TestCaseSource (nameof (from_points_cases))]
+	public void CorrectFromPoints (PointI a, PointI b, RectangleI expected, RectangleI expected_no_invert)
+	{
+		Assert.That (RectangleI.FromPoints (a, b), Is.EqualTo (expected));
+		Assert.That (
+			RectangleD.FromPoints (a.ToDouble (), b.ToDouble (), invertIfNegative: true),
+			Is.EqualTo (expected.ToDouble ()));
+		Assert.That (
+			RectangleD.FromPoints (a.ToDouble (), b.ToDouble (), invertIfNegative: false),
+			Is.EqualTo (expected_no_invert.ToDouble ()));
 	}
 
 	[TestCaseSource (nameof (not_equal_cases))]
@@ -38,7 +52,10 @@ internal sealed class RectangleTests
 
 	[TestCaseSource (nameof (union_cases))]
 	public void CorrectUnion (RectangleI a, RectangleI b, RectangleI expected)
-		=> Assert.That (a.Union (b), Is.EqualTo (expected));
+	{
+		Assert.That (a.Union (b), Is.EqualTo (expected));
+		Assert.That (a.ToDouble ().Union (b.ToDouble ()), Is.EqualTo (expected.ToDouble ()));
+	}
 
 	[TestCaseSource (nameof (intersect_cases))]
 	public void CorrectIntersection (RectangleI a, RectangleI b, RectangleI expected)
@@ -125,5 +142,15 @@ internal sealed class RectangleTests
 		yield return new (
 			RectangleI.FromLTRB (1, 1, 1, 1),
 			RectangleI.FromLTRB (0, 0, 1, 1));
+	}
+
+	private static readonly IReadOnlyList<TestCaseData> from_points_cases = CreateFromPointsCases ().ToArray ();
+	private static IEnumerable<TestCaseData> CreateFromPointsCases ()
+	{
+		yield return new (
+			new PointI (5, 6),
+			new PointI (3, 4),
+			RectangleI.FromLTRB (3, 4, 4, 5),
+			new RectangleI (5, 6, 0, 0));
 	}
 }

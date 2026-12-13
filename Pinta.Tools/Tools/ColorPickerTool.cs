@@ -36,23 +36,27 @@ public sealed class ColorPickerTool : BaseTool
 {
 	private readonly IPaletteService palette;
 	private readonly IToolService tools;
+	private readonly IWorkspaceService workspace;
 
 	private MouseButton button_down;
 
-	private const string TOOL_SELECTION_SETTING = "color-picker-tool-selection";
-	private const string SAMPLE_SIZE_SETTING = "color-picker-sample-size";
-	private const string SAMPLE_TYPE_SETTING = "color-picker-sample-type";
-
 	public ColorPickerTool (IServiceProvider services) : base (services)
 	{
+		workspace = services.GetService<IWorkspaceService> ();
 		palette = services.GetService<IPaletteService> ();
 		tools = services.GetService<IToolService> ();
+
+		// Update cursor on zoom
+		workspace.ViewSizeChanged += (_, _) => {
+			if (IsActiveTool ()) {
+				SetCursor (DefaultCursor);
+			}
+		};
 	}
 
 	public override string Name => Translations.GetString ("Color Picker");
 	public override string Icon => Pinta.Resources.Icons.ToolColorPicker;
 	public override string StatusBarText => Translations.GetString ("Left click to set primary color.\nRight click to set secondary color.");
-	public override bool CursorChangesOnZoom => true;
 	public override Gdk.Key ShortcutKey => new (Gdk.Constants.KEY_K);
 	public override int Priority => 33;
 	private int SampleSize => SampleSizeDropDown.SelectedItem.GetTagOrDefault (1);
@@ -60,9 +64,16 @@ public sealed class ColorPickerTool : BaseTool
 
 	public override Gdk.Cursor DefaultCursor {
 		get {
-			var icon = GdkExtensions.CreateIconWithShape ("Cursor.ColorPicker.png",
-							CursorShape.Rectangle, SampleSize, 7, 27,
-							out var iconOffsetX, out var iconOffsetY);
+			double scale = workspace.GetScale ();
+			Gdk.Texture icon = GdkExtensions.CreateIconWithShape (
+				"Cursor.ColorPicker.png",
+				CursorShape.Rectangle,
+				scale,
+				SampleSize,
+				7,
+				27,
+				out var iconOffsetX,
+				out var iconOffsetY);
 			return Gdk.Cursor.NewFromTexture (icon, iconOffsetX, iconOffsetY, null);
 		}
 	}
@@ -91,7 +102,7 @@ public sealed class ColorPickerTool : BaseTool
 		if (!document.Workspace.PointInCanvas (e.PointDouble))
 			return;
 
-		var color = GetColorFromPoint (document, e.Point);
+		Color color = GetColorFromPoint (document, e.Point);
 
 		if (button_down == MouseButton.Left)
 			palette.SetColor (true, color, false);
@@ -107,7 +118,7 @@ public sealed class ColorPickerTool : BaseTool
 		if (!document.Workspace.PointInCanvas (e.PointDouble))
 			return;
 
-		var color = GetColorFromPoint (document, e.Point);
+		Color color = GetColorFromPoint (document, e.Point);
 
 		if (button_down == MouseButton.Left)
 			palette.SetColor (true, color, false);
@@ -138,39 +149,41 @@ public sealed class ColorPickerTool : BaseTool
 		base.OnSaveSettings (settings);
 
 		if (tool_select is not null)
-			settings.PutSetting (TOOL_SELECTION_SETTING, tool_select.SelectedIndex);
+			settings.PutSetting (SettingNames.COLOR_PICKER_TOOL_SELECTION, tool_select.SelectedIndex);
 		if (sample_size is not null)
-			settings.PutSetting (SAMPLE_SIZE_SETTING, sample_size.SelectedIndex);
+			settings.PutSetting (SettingNames.COLOR_PICKER_SAMPLE_SIZE, sample_size.SelectedIndex);
 		if (sample_type is not null)
-			settings.PutSetting (SAMPLE_TYPE_SETTING, sample_type.SelectedIndex);
+			settings.PutSetting (SettingNames.COLOR_PICKER_SAMPLE_TYPE, sample_type.SelectedIndex);
 	}
 
 	private Color GetColorFromPoint (Document document, PointI point)
 	{
-		var pixels = GetPixelsFromPoint (document, point);
-		var color = ColorBgra.Blend (pixels.AsSpan ());
-		return color.ToStraightAlpha ().ToCairoColor ();
+		ImmutableArray<ColorBgra> pixels = GetPixelsFromPoint (document, point);
+		if (pixels.Length == 0)
+			return Color.Transparent;
+		else
+			return ColorBgra.Blend (pixels.AsSpan ()).ToCairoColor ();
 	}
 
 	private ImmutableArray<ColorBgra> GetPixelsFromPoint (Document document, PointI point)
 	{
-		var size = SampleSize;
-		var half = size / 2;
+		int size = SampleSize;
+		int half = size / 2;
 
 		// Short circuit for single pixel
 		if (size == 1)
-			return ImmutableArray.Create (GetPixel (document, point));
+			return [GetPixel (document, point)];
 
 		// Find the pixels we need (clamp to the size of the image)
-		var rect = new RectangleI (point.X - half, point.Y - half, size, size);
-		var intersected = rect.Intersect (new RectangleI (PointI.Zero, document.ImageSize));
+		RectangleI rect = new (point.X - half, point.Y - half, size, size);
+		RectangleI intersected = rect.Intersect (new RectangleI (PointI.Zero, document.ImageSize));
 
-		var totalRectanglePixels = intersected.Size.Width * intersected.Size.Height;
+		int totalRectanglePixels = intersected.Size.Width * intersected.Size.Height;
 
 		var pixels = ImmutableArray.CreateBuilder<ColorBgra> (totalRectanglePixels);
 
-		for (var i = intersected.Left; i <= intersected.Right; i++)
-			for (var j = intersected.Top; j <= intersected.Bottom; j++)
+		for (int i = intersected.Left; i <= intersected.Right; i++)
+			for (int j = intersected.Top; j <= intersected.Bottom; j++)
 				pixels.Add (GetPixel (document, new (i, j)));
 
 		return pixels.MoveToImmutable ();
@@ -198,13 +211,13 @@ public sealed class ColorPickerTool : BaseTool
 	private ToolBarDropDownButton ToolSelectionDropDown {
 		get {
 			if (tool_select is null) {
-				tool_select = new ToolBarDropDownButton (true);
+				tool_select = ToolBarDropDownButton.New (true);
 
 				tool_select.AddItem (Translations.GetString ("Do not switch tool"), Pinta.Resources.Icons.ToolColorPicker, 0);
 				tool_select.AddItem (Translations.GetString ("Switch to previous tool"), Pinta.Resources.Icons.ToolColorPickerPreviousTool, 1);
 				tool_select.AddItem (Translations.GetString ("Switch to Pencil tool"), Pinta.Resources.Icons.ToolPencil, 2);
 
-				tool_select.SelectedIndex = Settings.GetSetting (TOOL_SELECTION_SETTING, 0);
+				tool_select.SelectedIndex = Settings.GetSetting (SettingNames.COLOR_PICKER_TOOL_SELECTION, 0);
 			}
 
 			return tool_select;
@@ -214,7 +227,7 @@ public sealed class ColorPickerTool : BaseTool
 	private ToolBarDropDownButton SampleSizeDropDown {
 		get {
 			if (sample_size is null) {
-				sample_size = new ToolBarDropDownButton (true);
+				sample_size = ToolBarDropDownButton.New (true);
 
 				// Change the cursor when the SampleSize is changed.
 				sample_size.SelectedItemChanged += (sender, e) => SetCursor (DefaultCursor);
@@ -225,7 +238,7 @@ public sealed class ColorPickerTool : BaseTool
 				sample_size.AddItem (Translations.GetString ("7 x 7 Region"), Pinta.Resources.Icons.Sampling7, 7);
 				sample_size.AddItem (Translations.GetString ("9 x 9 Region"), Pinta.Resources.Icons.Sampling9, 9);
 
-				sample_size.SelectedIndex = Settings.GetSetting (SAMPLE_SIZE_SETTING, 0);
+				sample_size.SelectedIndex = Settings.GetSetting (SettingNames.COLOR_PICKER_SAMPLE_SIZE, 0);
 			}
 
 			return sample_size;
@@ -235,12 +248,12 @@ public sealed class ColorPickerTool : BaseTool
 	private ToolBarDropDownButton SampleTypeDropDown {
 		get {
 			if (sample_type is null) {
-				sample_type = new ToolBarDropDownButton (true);
+				sample_type = ToolBarDropDownButton.New (true);
 
 				sample_type.AddItem (Translations.GetString ("Layer"), Pinta.Resources.Icons.LayerMergeDown, true);
 				sample_type.AddItem (Translations.GetString ("Image"), Pinta.Resources.Icons.ResizeCanvasBase, false);
 
-				sample_type.SelectedIndex = Settings.GetSetting (SAMPLE_TYPE_SETTING, 0);
+				sample_type.SelectedIndex = Settings.GetSetting (SettingNames.COLOR_PICKER_SAMPLE_TYPE, 0);
 			}
 
 			return sample_type;

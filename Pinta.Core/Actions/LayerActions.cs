@@ -56,17 +56,79 @@ public sealed class LayerActions
 		WorkspaceManager workspace,
 		ImageActions image)
 	{
-		AddNewLayer = new Command ("addnewlayer", Translations.GetString ("Add New Layer"), null, Resources.Icons.LayerNew);
-		DeleteLayer = new Command ("deletelayer", Translations.GetString ("Delete Layer"), null, Resources.Icons.LayerDelete);
-		DuplicateLayer = new Command ("duplicatelayer", Translations.GetString ("Duplicate Layer"), null, Resources.Icons.LayerDuplicate);
-		MergeLayerDown = new Command ("mergelayerdown", Translations.GetString ("Merge Layer Down"), null, Resources.Icons.LayerMergeDown);
-		ImportFromFile = new Command ("importfromfile", Translations.GetString ("Import from File..."), null, Resources.Icons.LayerImport);
-		FlipHorizontal = new Command ("fliplayerhorizontal", Translations.GetString ("Flip Horizontal"), null, Resources.Icons.LayerFlipHorizontal);
-		FlipVertical = new Command ("fliplayervertical", Translations.GetString ("Flip Vertical"), null, Resources.Icons.LayerFlipVertical);
-		RotateZoom = new Command ("RotateZoom", Translations.GetString ("Rotate / Zoom Layer..."), null, Resources.Icons.LayerRotateZoom);
-		MoveLayerUp = new Command ("movelayerup", Translations.GetString ("Move Layer Up"), null, Resources.Icons.LayerMoveUp);
-		MoveLayerDown = new Command ("movelayerdown", Translations.GetString ("Move Layer Down"), null, Resources.Icons.LayerMoveDown);
-		Properties = new Command ("properties", Translations.GetString ("Layer Properties..."), null, Resources.Icons.LayerProperties);
+		AddNewLayer = new Command (
+			"addnewlayer",
+			Translations.GetString ("Add New Layer"),
+			null,
+			Resources.Icons.LayerNew,
+			shortcuts: ["<Primary><Shift>N"]);
+
+		DeleteLayer = new Command (
+			"deletelayer",
+			Translations.GetString ("Delete Layer"),
+			null,
+			Resources.Icons.LayerDelete,
+			shortcuts: ["<Primary><Shift>Delete"]);
+
+		DuplicateLayer = new Command (
+			"duplicatelayer",
+			Translations.GetString ("Duplicate Layer"),
+			null,
+			Resources.Icons.LayerDuplicate,
+			shortcuts: ["<Primary><Shift>D"]);
+
+		MergeLayerDown = new Command (
+			"mergelayerdown",
+			Translations.GetString ("Merge Layer Down"),
+			null,
+			Resources.Icons.LayerMergeDown,
+			shortcuts: ["<Primary>M"]);
+
+		ImportFromFile = new Command (
+			"importfromfile",
+			Translations.GetString ("Import from File..."),
+			null,
+			Resources.Icons.LayerImport);
+
+		FlipHorizontal = new Command (
+			"fliplayerhorizontal",
+			Translations.GetString ("Flip Horizontal"),
+			null,
+			Resources.Icons.LayerFlipHorizontal,
+			shortcuts: ["<Primary>F"]);
+
+		FlipVertical = new Command (
+			"fliplayervertical",
+			Translations.GetString ("Flip Vertical"),
+			null,
+			Resources.Icons.LayerFlipVertical,
+			shortcuts: ["<Shift>F"]);
+
+		RotateZoom = new Command (
+			"RotateZoom",
+			Translations.GetString ("Rotate / Zoom Layer..."),
+			null,
+			Resources.Icons.LayerRotateZoom);
+
+		MoveLayerUp = new Command (
+			"movelayerup",
+			Translations.GetString ("Move Layer Up"),
+			null,
+			Resources.StandardIcons.LayerMoveUp);
+
+		MoveLayerDown = new Command (
+			"movelayerdown",
+			Translations.GetString ("Move Layer Down"),
+			null,
+			Resources.StandardIcons.LayerMoveDown);
+
+		Properties = new Command (
+			"properties",
+			Translations.GetString ("Layer Properties..."),
+			null,
+			Resources.Icons.LayerProperties,
+			shortcuts: ["F4"]);
+
 		this.chrome = chrome;
 		image_formats = imageFormats;
 		recent_files = recentFiles;
@@ -75,46 +137,23 @@ public sealed class LayerActions
 		this.image = image;
 	}
 
-	public void RegisterActions (Gtk.Application app, Gio.Menu menu)
+	public void RegisterActions (Gtk.Application app)
 	{
-		Gio.Menu flip_section = Gio.Menu.New ();
-		flip_section.AppendItem (FlipHorizontal.CreateMenuItem ());
-		flip_section.AppendItem (FlipVertical.CreateMenuItem ());
-		flip_section.AppendItem (RotateZoom.CreateMenuItem ());
+		app.AddCommands ([
+			AddNewLayer,
+			DeleteLayer,
+			DuplicateLayer,
+			MergeLayerDown,
+			ImportFromFile,
 
-		Gio.Menu prop_section = Gio.Menu.New ();
-		prop_section.AppendItem (Properties.CreateMenuItem ());
+			FlipHorizontal,
+			FlipVertical,
+			RotateZoom,
 
-		menu.AppendItem (AddNewLayer.CreateMenuItem ());
-		menu.AppendItem (DeleteLayer.CreateMenuItem ());
-		menu.AppendItem (DuplicateLayer.CreateMenuItem ());
-		menu.AppendItem (MergeLayerDown.CreateMenuItem ());
-		menu.AppendItem (ImportFromFile.CreateMenuItem ());
-		menu.AppendSection (null, flip_section);
-		menu.AppendSection (null, prop_section);
+			Properties,
 
-		app.AddAccelAction (AddNewLayer, "<Primary><Shift>N");
-		app.AddAccelAction (DeleteLayer, "<Primary><Shift>Delete");
-		app.AddAccelAction (DuplicateLayer, "<Primary><Shift>D");
-		app.AddAccelAction (MergeLayerDown, "<Primary>M");
-		app.AddAction (ImportFromFile);
-		app.AddAction (FlipHorizontal);
-		app.AddAction (FlipVertical);
-		app.AddAction (RotateZoom);
-		app.AddAccelAction (Properties, "F4");
-		app.AddAction (MoveLayerDown);
-		app.AddAction (MoveLayerUp);
-	}
-
-	public void CreateLayerWindowToolBar (Gtk.Box toolbar)
-	{
-		toolbar.Append (AddNewLayer.CreateToolBarItem ());
-		toolbar.Append (DeleteLayer.CreateToolBarItem ());
-		toolbar.Append (DuplicateLayer.CreateToolBarItem ());
-		toolbar.Append (MergeLayerDown.CreateToolBarItem ());
-		toolbar.Append (MoveLayerUp.CreateToolBarItem ());
-		toolbar.Append (MoveLayerDown.CreateToolBarItem ());
-		toolbar.Append (Properties.CreateToolBarItem ());
+			MoveLayerDown,
+			MoveLayerUp]);
 	}
 
 	public void RegisterHandlers ()
@@ -132,39 +171,32 @@ public sealed class LayerActions
 		workspace.LayerAdded += EnableOrDisableLayerActions;
 		workspace.LayerRemoved += EnableOrDisableLayerActions;
 		workspace.SelectedLayerChanged += EnableOrDisableLayerActions;
+		workspace.ActiveDocumentChanged += EnableOrDisableLayerActions;
 
 		EnableOrDisableLayerActions (null, EventArgs.Empty);
 	}
 
 	private void EnableOrDisableLayerActions (object? sender, EventArgs e)
 	{
-		if (workspace.HasOpenDocuments && workspace.ActiveDocument.Layers.UserLayers.Count > 1) {
-			DeleteLayer.Sensitive = true;
-			image.Flatten.Sensitive = true;
-		} else {
-			DeleteLayer.Sensitive = false;
-			image.Flatten.Sensitive = false;
-		}
+		Document? activeDoc = workspace.ActiveDocumentOrDefault;
 
-		if (workspace.HasOpenDocuments && workspace.ActiveDocument.Layers.CurrentUserLayerIndex > 0) {
-			MergeLayerDown.Sensitive = true;
-			MoveLayerDown.Sensitive = true;
-		} else {
-			MergeLayerDown.Sensitive = false;
-			MoveLayerDown.Sensitive = false;
-		}
+		bool hasMultipleLayers = activeDoc?.Layers.UserLayers.Count > 1;
+		DeleteLayer.Sensitive = hasMultipleLayers;
+		image.Flatten.Sensitive = hasMultipleLayers;
 
-		if (workspace.HasOpenDocuments && workspace.ActiveDocument.Layers.CurrentUserLayerIndex < workspace.ActiveDocument.Layers.UserLayers.Count - 1)
-			MoveLayerUp.Sensitive = true;
-		else
-			MoveLayerUp.Sensitive = false;
+		bool canMergeDown = activeDoc?.Layers.CurrentUserLayerIndex > 0;
+		MergeLayerDown.Sensitive = canMergeDown;
+		MoveLayerDown.Sensitive = canMergeDown;
+
+		MoveLayerUp.Sensitive = activeDoc != null
+			&& activeDoc.Layers.CurrentUserLayerIndex < activeDoc.Layers.UserLayers.Count - 1;
 	}
 
 	private Gtk.FileFilter CreateImagesFileFilter ()
 	{
 		Gtk.FileFilter imagesFilter = Gtk.FileFilter.New ();
 		foreach (var format in image_formats.Formats) {
-			if (format.IsWriteOnly ()) continue;
+			if (!format.IsImportAvailable ()) continue;
 			foreach (string ext in format.Extensions)
 				imagesFilter.AddPattern ($"*.{ext}");
 		}
@@ -264,7 +296,7 @@ public sealed class LayerActions
 		tools.Commit ();
 
 		SwapLayersHistoryItem hist = new (
-			Resources.Icons.LayerMoveUp,
+			Resources.StandardIcons.LayerMoveUp,
 			Translations.GetString ("Move Layer Up"),
 			doc.Layers.CurrentUserLayerIndex,
 			doc.Layers.CurrentUserLayerIndex + 1);
@@ -280,7 +312,7 @@ public sealed class LayerActions
 		tools.Commit ();
 
 		SwapLayersHistoryItem hist = new (
-			Resources.Icons.LayerMoveDown,
+			Resources.StandardIcons.LayerMoveDown,
 			Translations.GetString ("Move Layer Down"),
 			doc.Layers.CurrentUserLayerIndex,
 			doc.Layers.CurrentUserLayerIndex - 1);
@@ -362,9 +394,6 @@ public sealed class LayerActions
 		tools.Commit ();
 
 		UserLayer l = doc.Layers.AddNewLayer (string.Empty);
-
-		// Make new layer the current layer
-		doc.Layers.SetCurrentUserLayer (l);
 
 		AddLayerHistoryItem hist = new (
 			Resources.Icons.LayerNew,

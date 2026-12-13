@@ -1,21 +1,21 @@
-// 
+//
 // PaintBucketTool.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -43,7 +43,10 @@ public sealed class PaintBucketTool : FloodTool
 
 	public override string Name => Translations.GetString ("Paint Bucket");
 	public override string Icon => Pinta.Resources.Icons.ToolPaintBucket;
-	public override string StatusBarText => Translations.GetString ("Left click to fill a region with the primary color, right click to fill with the secondary color.");
+	public override string StatusBarText => Translations.GetString (
+		"Left click to fill a region with the primary color, right click to fill with the secondary color." +
+		"\nHold Shift to use Global mode."
+	);
 	public override Gdk.Cursor DefaultCursor => Gdk.Cursor.NewFromTexture (Resources.GetIcon ("Cursor.PaintBucket.png"), 21, 21, null);
 	public override Gdk.Key ShortcutKey => new (Gdk.Constants.KEY_F);
 	public override int Priority => 29;
@@ -72,7 +75,7 @@ public sealed class PaintBucketTool : FloodTool
 		var hist = new SimpleHistoryItem (Icon, Name);
 		hist.TakeSnapshotOfLayer (document.Layers.CurrentUserLayer);
 
-		var color = fill_color.ToColorBgra ().ToPremultipliedAlpha ();
+		var color = fill_color.ToColorBgra ();
 		var width = surf.Width;
 		surf.Flush ();
 

@@ -13,12 +13,16 @@ using Pinta.Core;
 
 namespace Pinta.Gui.Widgets;
 
-public sealed class AnglePickerGraphic : Gtk.DrawingArea
+[GObject.Subclass<Gtk.DrawingArea>]
+public sealed partial class AnglePickerGraphic
 {
 	private PointD drag_start;
 	private DegreesAngle angle_value;
 
-	public AnglePickerGraphic ()
+	public static new AnglePickerGraphic New ()
+		=> NewWithProperties ([]);
+
+	partial void Initialize ()
 	{
 		HeightRequest = WidthRequest = 50;
 
@@ -26,7 +30,7 @@ public sealed class AnglePickerGraphic : Gtk.DrawingArea
 
 		// Handle click + drag.
 		var gesture = Gtk.GestureDrag.New ();
-		gesture.SetButton (GtkExtensions.MouseLeftButton);
+		gesture.SetButton (GtkExtensions.MOUSE_LEFT_BUTTON);
 
 		gesture.OnDragBegin += (_, args) => {
 			drag_start = new PointD (args.StartX, args.StartY);
@@ -94,7 +98,7 @@ public sealed class AnglePickerGraphic : Gtk.DrawingArea
 
 	private AngleGraphicSettings CreateSettings ()
 	{
-		GetStyleContext ().GetColor (out var color);
+		GetStyleContext ().GetColor (out Gdk.RGBA color);
 
 		RectangleD rect = GetDrawBounds ();
 
@@ -118,7 +122,7 @@ public sealed class AnglePickerGraphic : Gtk.DrawingArea
 
 		return new (
 			ellipseOutlineRect: ellipseRect,
-			color: color,
+			color: color.ToCairoColor (),
 			gripEllipseRect: new RectangleD (center.X - gripSize, center.Y - gripSize, gripSize * 2, gripSize * 2),
 			center: center,
 			endPoint: endPoint

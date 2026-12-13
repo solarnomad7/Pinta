@@ -11,7 +11,6 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -35,17 +34,13 @@ public sealed class OilPaintingEffect : BaseEffect
 	public OilPaintingData Data
 		=> (OilPaintingData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-	public OilPaintingEffect (IServiceProvider services)
+	public OilPaintingEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new OilPaintingData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	// Algorithm Code Ported From PDN
 	protected override void Render (
@@ -145,10 +140,12 @@ public sealed class OilPaintingEffect : BaseEffect
 
 	public sealed class OilPaintingData : EffectData
 	{
-		[Caption ("Brush Size"), MinimumValue (1), MaximumValue (8)]
+		[Caption ("Brush Size")]
+		[MinimumValue (1), MaximumValue (8)]
 		public int BrushSize { get; set; } = 3;
 
-		[Caption ("Coarseness"), MinimumValue (3), MaximumValue (255)]
+		[Caption ("Coarseness")]
+		[MinimumValue (3), MaximumValue (255)]
 		public int Coarseness { get; set; } = 50;
 	}
 }

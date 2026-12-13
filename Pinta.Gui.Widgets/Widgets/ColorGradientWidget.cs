@@ -1,21 +1,21 @@
-// 
+//
 // ColorGradientWidget.cs
-//  
+//
 // Author:
 //      Krzysztof Marecki <marecki.krzysztof@gmail.com>
-// 
+//
 // Copyright (c) 2010 Krzysztof Marecki
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -33,36 +33,44 @@ using Pinta.Core;
 
 namespace Pinta.Gui.Widgets;
 
-public sealed class ColorGradientWidget : Gtk.DrawingArea
+[GObject.Subclass<Gtk.DrawingArea>]
+public sealed partial class ColorGradientWidget
 {
 	private const double X_pad = 0.15; // gradient horizontal padding
+	private const double ArrowSize = 6;
 	private const double Y_pad = 0.03; // gradient vertical padding
 
-	private double[] vals;
+	private double[] vals = [];
 	private PointI last_mouse_pos = new (0, 0);
 
-	public ColorGradientWidget (int count)
+	public static ColorGradientWidget New (int count)
+	{
+		ColorGradientWidget widget = NewWithProperties ([]);
+		widget.Count = count;
+		return widget;
+	}
+
+	partial void Initialize ()
 	{
 		CanFocus = true;
-		Count = count;
 
 		ValueIndex = -1;
 
 		SetDrawFunc ((_, context, _, _) => Draw (context));
 
-		var motion_controller = Gtk.EventControllerMotion.New ();
-		motion_controller.OnMotion += HandleMotionNotifyEvent;
-		motion_controller.OnLeave += HandleLeaveNotifyEvent;
-		AddController (motion_controller);
+		Gtk.EventControllerMotion motionController = Gtk.EventControllerMotion.New ();
+		motionController.OnMotion += HandleMotionNotifyEvent;
+		motionController.OnLeave += HandleLeaveNotifyEvent;
+		AddController (motionController);
 
-		ClickGesture = Gtk.GestureClick.New ();
-		ClickGesture.SetButton (0); // Handle all buttons
-		ClickGesture.OnPressed += HandleButtonPressEvent;
-		ClickGesture.OnReleased += HandleButtonReleaseEvent;
-		AddController (ClickGesture);
+		DragGesture.SetButton (0); // Handle all buttons
+		DragGesture.OnDragBegin += HandleDragBegin;
+		DragGesture.OnDragUpdate += HandleDragUpdate;
+		DragGesture.OnDragEnd += HandleDragEnd;
+		AddController (DragGesture);
 	}
 
-	public Gtk.GestureClick ClickGesture { get; }
+	public Gtk.GestureDrag DragGesture { get; } = Gtk.GestureDrag.New ();
 
 	private RectangleD GradientRectangle {
 		get {
@@ -220,15 +228,6 @@ public sealed class ColorGradientWidget : Gtk.DrawingArea
 		int index = FindValueIndex (p.Y);
 		p = p with { Y = (int) NormalizeY (index, p.Y) };
 
-		if (controller.GetCurrentEventState ().IsLeftMousePressed ()) {
-			if (index != -1) {
-				int y = GetValueFromY (p.Y);
-
-				vals[index] = y;
-				OnValueChanged (index);
-			}
-		}
-
 		last_mouse_pos = p;
 
 		// to avoid unnecessary costly redrawing
@@ -240,25 +239,47 @@ public sealed class ColorGradientWidget : Gtk.DrawingArea
 		Gtk.EventControllerMotion controller,
 		EventArgs args)
 	{
-		if (!controller.GetCurrentEventState ().IsLeftMousePressed ())
+		if (!DragGesture.GetStartPoint (out _, out _))
 			ValueIndex = -1;
 
 		QueueDraw ();
 	}
 
-	private void HandleButtonPressEvent (
-		Gtk.GestureClick controller,
-		Gtk.GestureClick.PressedSignalArgs args)
+	private void HandleDragBegin (
+		Gtk.GestureDrag controller,
+		Gtk.GestureDrag.DragBeginSignalArgs args)
 	{
-		int index = FindValueIndex ((int) args.Y);
+		int index = FindValueIndex ((int) args.StartY);
 
 		if (index != -1)
 			ValueIndex = index;
 	}
 
-	private void HandleButtonReleaseEvent (
-		Gtk.GestureClick controller,
-		Gtk.GestureClick.ReleasedSignalArgs args)
+	private void HandleDragUpdate (
+		Gtk.GestureDrag controller,
+		Gtk.GestureDrag.DragUpdateSignalArgs args)
+	{
+		if (ValueIndex == -1)
+			return;
+
+		controller.GetStartPoint (out double startX, out double startY);
+		PointI p = new (
+			X: (int) (startX + args.OffsetX),
+			Y: (int) (startY + args.OffsetY));
+
+		p = p with { Y = (int) NormalizeY (ValueIndex, p.Y) };
+
+		int y = GetValueFromY (p.Y);
+		vals[ValueIndex] = y;
+		OnValueChanged (ValueIndex);
+
+		last_mouse_pos = p;
+		QueueDraw ();
+	}
+
+	private void HandleDragEnd (
+		Gtk.GestureDrag controller,
+		Gtk.GestureDrag.DragEndSignalArgs args)
 	{
 		ValueIndex = -1;
 	}
@@ -278,8 +299,8 @@ public sealed class ColorGradientWidget : Gtk.DrawingArea
 
 	private void DrawTriangles (Context g)
 	{
-		GetStyleContext ().GetColor (out var hover_color);
-		Cairo.Color inactive_color = hover_color with { A = 0.5 };
+		GetStyleContext ().GetColor (out Gdk.RGBA hover_color);
+		Cairo.Color inactive_color = hover_color.ToCairoColor () with { A = 0.5 };
 
 		int px = last_mouse_pos.X;
 		int py = last_mouse_pos.Y;
@@ -294,7 +315,7 @@ public sealed class ColorGradientWidget : Gtk.DrawingArea
 			double val = vals[i];
 			double y = GetYFromValue (val);
 			bool hover = (index == i) && (all.ContainsPoint (px, py) || ValueIndex != -1);
-			Cairo.Color color = hover ? hover_color : inactive_color;
+			Cairo.Color color = hover ? hover_color.ToCairoColor () : inactive_color;
 
 			DrawLeftTriangle (g, rect, y, color);
 			DrawRightTriangle (g, rect, y, color);
@@ -312,8 +333,8 @@ public sealed class ColorGradientWidget : Gtk.DrawingArea
 		// right triangle
 		ReadOnlySpan<PointD> points = [
 			new (x, y),
-			new (x + X_pad * rect.Width, y + Y_pad * rect.Height),
-			new (x + X_pad * rect.Width, y - Y_pad * rect.Height),
+			new (x + ArrowSize, y + ArrowSize),
+			new (x + ArrowSize, y - ArrowSize),
 		];
 
 		g.FillPolygonal (points, color);
@@ -328,8 +349,8 @@ public sealed class ColorGradientWidget : Gtk.DrawingArea
 		// left triangle
 		ReadOnlySpan<PointD> points = [
 			new (rect.X, y),
-			new (rect.X - X_pad * rect.Width, y + Y_pad * rect.Height),
-			new (rect.X - X_pad * rect.Width, y - Y_pad * rect.Height),
+			new (rect.X - ArrowSize, y + ArrowSize),
+			new (rect.X - ArrowSize, y - ArrowSize),
 		];
 
 		g.FillPolygonal (points, color);

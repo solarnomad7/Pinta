@@ -1,7 +1,254 @@
 # Change Log
 All notable changes to this project (beginning with version 1.7) will be documented in this file.
 
-## [Unreleased](https://github.com/PintaProject/Pinta/compare/2.1.2...HEAD)
+## [Unreleased](https://github.com/PintaProject/Pinta/compare/3.1...HEAD)
+
+Thanks to the following contributors who worked on this release:
+- @cameronwhite
+- @Lehonti
+- @spaghetti22
+- @Matthieu-LAURENT39
+- @jordanbrotherton
+- @pedropaulosuzuki
+- @yioannides
+- @njm25
+- @levanel
+- @Aryezz
+- @IArnaut2
+- @robertoffmoura
+- @tmds
+- @AoMas17
+- @Pashockerr
+- @Neclusive
+- @thekolian1996
+- @Tech-Tac
+- @colin-i
+- @rrivvi
+- @Rakosn1cek
+- @davew85
+- @cgernert
+- @secretfork
+- @Jaafar-Kamalah
+
+### Added
+- The splatter brush now allows the minimum and maximum splatter size to be configured separately from the brush width
+- Added a new "Slash" brush type (#1974)
+- The status bar color palette now supports Ctrl+clicking to edit a color, in addition to middle clicking (#1436)
+- The Resize Image and Resize Canvas dialogs now remember their settings (#1869, #1972)
+- The Text Tool now allows choosing the join mode between 'Miter Join', 'Round Join' and 'Bevel Join' (#1969, #1985)
+- Added new `Center Offset` parameter for the Twist effect (#1210, #2026)
+- Added new `Strength` parameter for the Sepia adjustment (#2025)
+- The axonometric canvas grid now supports configuring the angle (#1438, #2028)
+- Added support for importing `.ppm` files (#2031)
+- The flood tools now support holding the Shift key to switch to Global mode (#2075)
+- The transform tools now support holding the Ctrl key to translate the selection by larger increments when using the arrow keys (#2072, #1559)
+- The palette widget now shows the color's hex code in the tooltip (#2068, #2074)
+- The side panels can now be hidden using the F12 shortcut in addition to the existing menu item (#2119)
+- Added a keyboard shortcuts dialog (#2172, #1434)
+- The Clone Stamp tool now visualizes the position of the clone origin (#1923, #2190)
+- Added shortcuts Ctrl+F and Shift+F for flipping layers horizontally or vertically (#2243, #2235)
+- Added option to the selection tools (enabled by default) to scroll when dragging past the visible area (#2173, #2233)
+- Added a preferences dialog which contains general preferences for the application (#2261)
+  - Moved the color scheme and menubar options from the View menu into the preferences dialog (#2261, #2272)
+  - Added a preference for enabling the selection outline animation (#2187, #2272)
+  - Added a preference for changing the language (#2317, #1417)
+  - Added preferences for configuring the initial startup image (#2329, #1328)
+- Added anti-aliasing and diffusion parameters to the Frosted Glass effect (#2323, #1233)
+
+### Changed
+- Upgraded the minimum required .NET version to 10.0 (#2081)
+- Updated dependencies to require libadwaita 1.8+
+- The macOS app is now sandboxed (#1018, #2249)
+- Migrated to the Tmds.DBus.Protocol library for compile-time code generation (#2199)
+- Removed dependency on the NGettext library. Instead, bindings to the native gettext library are now used (#2263)
+- Effect dialogs now hide options that are not currently relevant (#1960)
+- Fixed several minor UX issues in the color dialog (#1795)
+- The text tool now provides a separate adjustment for the font size and font variant, which doesn't require opening the font dialog (#1947, #1961, #2043, #1965)
+- The text tool now allows choosing any font-weight supported by Cairo, not just Normal and Bold (#1965, #1967)
+- Adjusted the layout of the layers panel to avoid issues with overlay scrollbars preventing the visibility toggle from being clicked (#1828, #2021)
+- Gradient types and colors can now be changed before finalizing the gradient (#2058, #2059)
+- Moved the Layers menu out of the main menu. The actions are available from a menu button in the Layers panel, or from right-clicking on layers (#1386, #2056)
+- Dropdowns in the toolbar now show the icons of each option and highlight the currently selected item when opened (#1977, #2092)
+- Adjusted layout of toolbar options in the shape tools to improve usability (#2012, #2019, #2039, #2107)
+- More compact layout for the toolbox widget (#2266)
+- Added new icons for several effects and menu buttons (#2102)
+- Menu buttons now display popout nested menus instead of sliding menus (#2131)
+- Changes for add-in authors
+  - Add-ins should use `Pinta.Core.Translations.GetString()` to use Pinta's translations for strings such as standard effect categories (#1933, #1935)
+- Copying and pasting now places the image at the location it was originally copied from (#2325, #2130)
+- The Levels dialog is now resizable (#2346)
+- Added borders to the workspace layout for better visual separation (#2386, #2388)
+- Added an option to convert to an ORA image when saving a layered image to a non-layered file format (#2285, #2305)
+
+### Fixed
+- Fixed a bug where duplicate submenus could be produced by add-ins with effect categories that were not translated (#1933, #1935)
+- The layers and history panels now scroll automatically to the selected item after any updates (#1867, #1828)
+- Fixed a bug where toolbox buttons other than the active tool could be highlighted in certain situations (#1369, #2099)
+- Fixed a bug with switching between shape tools that could cause unfinalized shapes to be stuck (#1420, #2096)
+- Fixed multiple bugs when adding a new layer when the topmost layer was not selected (#2150, #2129)
+- Fixed errors when dragging and dropping files on macOS (#2170, #2124)
+- Fixed issues with overlay scrollbars intercepting clicks on selection handles (#2200, #2201)
+- Fixed occasional errors after reordering layers and later undoing (#2214, #2139)
+- Added webp file association for the Linux .desktop file (#2245, #2185)
+- Fixed a potential error when attempting to save as a file type which does not support export (#2176, #2248)
+- Duplicating a layer now copies the blend mode, and correctly redraws the canvas (#2293, #2291)
+- Fixed a rare hang in the color picker (#2288)
+- Fixed issue with spin button parameters not immediately updating for effects (#1565, #2294)
+- Fixed bug where a zero-sized selection could sometimes be created when single clicking, instead of deselecting (#2022, #2009)
+- Fixed issue with the canvas not redrawing properly after certain brush movements (#2302, #2292)
+- Fixed alpha handling in the TGA exporter (#2318, #2315)
+- Corrected the Pencil Sketch effect's behavior (#2307)
+- Fixed issues with copying and pasting with non-rectangular selections (#2325, #1562, #1385)
+- Pinta now supports installation to prefix/lib64/pinta and prefix/share/pinta on Linux (#2417)
+- The gradient tool's handles now snap to pixels (#2140, #2324)
+
+## [3.1.2](https://github.com/PintaProject/Pinta/release/tag/3.1.2) - 2026/03/29
+
+### Fixed
+- Fixed issues with some icons failing to load under certain GTK versions (#2078, #1950)
+- Fixed crash when right-clicking on a layer in certain scenarios (#1940)
+- Fixed bug with the gradient tool creating unnecessary history items (#2060, #2059)
+- Fixed crash when setting gamma to zero in the Levels dialog (#2035, #2041)
+- The right click menu for layers now includes options to move the layer up or down in the layer stack (#2004, #2007)
+
+## [3.1.1](https://github.com/PintaProject/Pinta/release/tag/3.1.1) - 2026/01/10
+
+### Added
+- The Windows installer now supports a non-administrative install mode (#1915, #1918)
+
+### Fixed
+- Fixed packaging issue where the release tarball was missing required files (#1905, #1907)
+- Fixed performance regression with the selection tools on large images after the canvas widget rewrite in version 3.1 (#1912, #1909)
+- Fixed regression from Pinta 3.1 where the selection handles could become inverted in certain scenarios (#1917, #1921)
+- Fixed regression from Pinta 3.1 where drag gestures starting outside the canvas were not registered (#1929, #1908)
+- Fixed regression from Pinta 3.1 where drag gestures did not update the canvas position displayed in the status bar (#1929, #1908)
+
+## [3.1](https://github.com/PintaProject/Pinta/release/tag/3.1) - 2025/12/23
+
+Thanks to the following contributors who worked on this release:
+- @cameronwhite
+- @badcel
+- @ericksson
+- @JGCarroll
+- @Lehonti
+- @UrtsiSantsi
+- @pedropaulosuzuki
+- @bplaat
+- @stefan-dangl
+- @PabloRufianJimenez
+- @Matthieu-LAURENT39
+- @spaghetti22
+
+### Added
+- Implemented a new axonometric grid (View > Canvas Grid... > Show Axonometric Grid) (#1438, #1541)
+- Rewrote the canvas widget to improve performance and memory usage issues for zoomed-in images (#1020, #1485)
+- Added a new Cells effect (#1589)
+- Added a polygon selection mode to the Lasso Select tool (#1725, #1096)
+- The Gradient tool now provides handles for adjusting the gradient length and direction (#1533, #1773)
+- The "About" dialog now includes links to the issue tracker and discussion forum (#1343)
+- When compiling Pinta, the GirCoreSource MSBuild property can be set to easily build Pinta against a local build of gir.core for easy debugging (#1403)
+- Keyboard shortcuts are now displayed on all toolbar button tooltips (#1408, #1432)
+- Added a right click menu for layers, containing actions that can be applied to the selected layer (#1588)
+- The Dithering effect can now use Pinta's current palette in addition to the effect's preset color palettes (#1594)
+- Random seed values for effects can now be directly controlled, in addition to use the Reseed button (#1592, #1591)
+- Support for color picking in `SimpleEffectDialog`. Useful for add-in developers (#1611)
+- The text tool now supports using Ctrl+Backspace to delete words (#1680)
+- Added a Windows ARM64 installer (#1699, #1378)
+- The selection of an area on the canvas is now being projected and highlighted on the rulers (#1723)
+- The selection outline is now animated for improved visibility (#1521, #1829)
+- Added a Radius Percentage parameter to the Twist effect (#1739)
+- The Splatter brush can now repeatedly draw while holding the mouse down (#1817)
+
+### Changed
+- Packaging changes
+  - Updated dependencies to require GTK 4.18+ and libadwaita 1.7+
+  - Pinta now consistently uses an application ID of `com.github.PintaProject.Pinta`, which previously had been applied in patches for downstream packages (#1706, #1419)
+- Breaking API changes for add-ins will require add-ins to be rebuilt against Pinta 3.1
+  - Attributes used for effect configuration properties (`CaptionAttribute`, `MaximumValueAttribute`, ...) are now in the `Pinta.Core` assembly and the `Pinta.Core` namespace (#1665)
+  - Methods `RegisterEffect`, `UnregisterInstanceOfEffect`, `RegisterAdjustment`, and `UnregisterInstanceOfAdjustment` in `EffectsManager` are now generic (#1678)
+- Removed use of deprecated Gtk.FontButton (#1421)
+- View menu moved from hamburger menu to dedicated button (#1428, #1471)
+- Updated the application icon on macOS to better match the platform's icon style guidelines (#1572)
+- Removed the blend mode parameter from the Clouds effect. The replacement workflow is to create a new layer and configure the layer's blend mode (#1695)
+- Transparent palette colors are now drawn against a checkerboard pattern for improved visibility (#1759)
+- Saving an image with multiple layers to a format that does not support layers will now warn the user that the image is being flattened (#1856, #1283)
+
+### Fixed
+- Fixed a bug where cancelling the color picker dialog could still update the palette colors (#1390, #1411)
+- The text tool's "Normal and Outline" mode now draws the outline behind the text to avoid obscuring it (#1423, #1426)
+- Improved the handling of negative angle values in the Rotate / Zoom Layer dialog (#1142, #1440)
+- Fixed incorrect behavior with transparent colors in the Gradient tool (#1552, #1543)
+- Fixed issues where the layer widget did not show the correct selected layer when switching documents (#1602, #1573)
+- Fixed toolbar layout issues with displaying the cursor position and selection size (#1429, #1540)
+- Fixed a potential hang when switching the active layer in a tool with uncommitted edits (#1463, #1660)
+- Fixed a bug in the text tool where Ctrl+A only selected starting from the current line (#1698)
+- The icon and window title now appear correctly on KDE Wayland sessions (#1419)
+- Fixed bug where the text tool could incorrectly display a default cursor (#1707)
+- Fixed drifting when holding Shift while expanding a rectangle selection using the vertical or horizontal handles (#1733)
+- Fixed issue where icons were missing from the top bar (#1814)
+- Fixed a potential error in the text tool when pressing Left at the beginning of a line (#1824)
+- Fixed issues where mouse button releases were not correctly registered in certain situations (#1456, #1891)
+- Fixed bug where copying did not include unfinalized text (#1666, #1894)
+- Fixed issues with missing translations for libadwaita dialogs on macOS (#1877, #1417)
+
+## [3.0.5](https://github.com/PintaProject/Pinta/release/tag/3.0.5) - 2025/11/24
+
+### Fixed
+
+- Fixed several icons which did not display properly with GNOME 49 (#1812, #1814)
+
+## [3.0.4](https://github.com/PintaProject/Pinta/release/tag/3.0.4) - 2025/10/05
+
+### Fixed
+- Fixed errors with saving JPEG files using the glycin pixbuf loader (#1774, #1785)
+- Fixed a few SVG icons which did not display properly in GTK 4.20 (#1797, #1796)
+
+## [3.0.3](https://github.com/PintaProject/Pinta/release/tag/3.0.3) - 2025/08/01
+
+Thanks to the following contributors who worked on this release:
+- @cameronwhite
+- @ericksson
+- @Lehonti
+
+### Fixed
+- Fixed a packaging issue for the macOS arm64 build which caused many icons to disappear (#1605)
+- Fixed an issue where hiding a panel did not cause other panels to expand into the available space (#1472, #1500)
+- Fixed incorrect behavior of the Atkinson method in the Dithering effect (#1489)
+
+## [3.0.2](https://github.com/PintaProject/Pinta/releases/tag/3.0.2) - 2025/07/06
+
+Thanks to the following contributors who worked on this release:
+- @cameronwhite
+
+### Fixed
+- Fixed an error when loading the add-in repositories (#1547, #1542)
+- Fixed a bug in the Levels dialog where the Red and Blue toggles were reversed (#1551)
+- The Vulkan DLL is now bundled with the Windows installer, which fixes errors on startup for certain systems (#1497, #1530)
+- Fixed performance issues when opening a large number of files (#1574, #1578)
+
+## [3.0.1](https://github.com/PintaProject/Pinta/releases/tag/3.0.1) - 2025/06/07
+
+Thanks to the following contributors who worked on this release:
+- @cameronwhite
+- @JGCarroll
+- @Lehonti
+- @UrtsiSantsi
+
+### Added
+- Added an option (View -> Show/Hide -> Menu Bar) to switch to a menu bar layout instead of a header bar (#781, #1418)
+- Pinta now configures a compatibility version number for add-ins, to support running add-ins built against older versions such as Pinta 3.0 (#1379, #1389)
+
+### Changed
+- Improved the sizing of the toolbox icons, particularly for high DPI displays (#1374)
+- The text tool now uses the system's default font rather than being hardcoded to Arial, which may not exist on some systems (#1422, #1421)
+- Updated translations
+
+### Fixed
+- Fixed an issue where the toolbar's height could change when switching tools (#1370, #1391)
+- Fixed potential crashes when adjusting the brush width (#1340)
+- Fixed a bug on Windows where Pinta did not use the system's language for translations (#1473, #1493)
+
+## [3.0](https://github.com/PintaProject/Pinta/releases/tag/3.0) - 2025/04/11
 
 Thanks to the following contributors who worked on this release:
 - @cameronwhite

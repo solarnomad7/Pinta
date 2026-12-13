@@ -1,21 +1,21 @@
-// 
+//
 // OffsetSelectionAction.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,21 +25,23 @@
 // THE SOFTWARE.
 
 using System;
+using System.Threading.Tasks;
 using Pinta.Core;
 
 namespace Pinta.Actions;
+
 internal sealed class OffsetSelectionAction : IActionHandler
 {
 	private readonly EditActions edit;
-	private readonly ChromeManager chrome;
-	private readonly WorkspaceManager workspace;
-	private readonly ToolManager tools;
+	private readonly IChromeService chrome;
+	private readonly IWorkspaceService workspace;
+	private readonly IToolService tools;
 
 	internal OffsetSelectionAction (
 		EditActions edit,
-		ChromeManager chrome,
-		WorkspaceManager workspace,
-		ToolManager tools)
+		IChromeService chrome,
+		IWorkspaceService workspace,
+		IToolService tools)
 	{
 		this.edit = edit;
 		this.chrome = chrome;
@@ -59,13 +61,11 @@ internal sealed class OffsetSelectionAction : IActionHandler
 
 	private async void Activated (object sender, EventArgs e)
 	{
-		using OffsetSelectionDialog dialog = new (chrome);
+		int? response = await PromptOffsetSelection ();
 
-		Gtk.ResponseType response = await dialog.RunAsync ();
+		if (!response.HasValue) return;
 
-		dialog.Destroy ();
-
-		if (response != Gtk.ResponseType.Ok) return;
+		int newOffset = response.Value;
 
 		tools.Commit ();
 
@@ -73,12 +73,27 @@ internal sealed class OffsetSelectionAction : IActionHandler
 
 		document.Layers.ToolLayer.Clear ();
 
-		SelectionHistoryItem historyItem = new (Resources.Icons.EditSelectionOffset, Translations.GetString ("Offset Selection"));
+		SelectionHistoryItem historyItem = new (
+			workspace,
+			Resources.Icons.EditSelectionOffset,
+			Translations.GetString ("Offset Selection"));
+
 		historyItem.TakeSnapshot ();
 
-		document.Selection.Offset (dialog.Offset);
-
+		document.Selection.Offset (newOffset);
 		document.History.PushNewItem (historyItem);
 		document.Workspace.Invalidate ();
+	}
+
+	private async Task<int?> PromptOffsetSelection ()
+	{
+		using OffsetSelectionDialog dialog = OffsetSelectionDialog.New (chrome);
+		try {
+			Gtk.ResponseType response = await dialog.RunAsync ();
+			if (response != Gtk.ResponseType.Ok) return null;
+			return dialog.Offset;
+		} finally {
+			dialog.Destroy ();
+		}
 	}
 }

@@ -18,12 +18,10 @@ public static class GradientRenderers
 
 		public override void BeforeRender ()
 		{
-			PointD vec = new (EndPoint.X - StartPoint.X, EndPoint.Y - StartPoint.Y);
-			double mag = vec.Magnitude ();
-
-			dtdx = EndPoint.X == StartPoint.X ? 0 : vec.X / (mag * mag);
-			dtdy = EndPoint.Y == StartPoint.Y ? 0 : vec.Y / (mag * mag);
-
+			PointD vector = EndPoint - StartPoint;
+			double magnitudeSquared = vector.MagnitudeSquared ();
+			dtdx = EndPoint.X == StartPoint.X ? 0 : vector.X / magnitudeSquared;
+			dtdy = EndPoint.Y == StartPoint.Y ? 0 : vector.Y / magnitudeSquared;
 			base.BeforeRender ();
 		}
 
@@ -55,6 +53,10 @@ public static class GradientRenderers
 
 		public override byte ComputeByteLerp (int x, int y)
 		{
+			// If the start and end point are the same, use the end color everywhere.
+			if (dtdx == 0 && dtdy == 0)
+				return byte.MaxValue;
+
 			int dx = x - start_x;
 			int dy = y - start_y;
 
@@ -89,6 +91,10 @@ public static class GradientRenderers
 
 		public override byte ComputeByteLerp (int x, int y)
 		{
+			// If the start and end point are the same, use the end color everywhere.
+			if (dtdx == 0 && dtdy == 0)
+				return byte.MaxValue;
+
 			double dx = x - StartPoint.X;
 			double dy = y - StartPoint.Y;
 
@@ -105,23 +111,22 @@ public static class GradientRenderers
 	public sealed class Radial : GradientRenderer
 	{
 		private double inv_distance_scale;
+		private int start_x;
+		private int start_y;
 
 		public Radial (bool alphaOnly, BinaryPixelOp normalBlendOp) : base (alphaOnly, normalBlendOp)
 		{
 		}
 
-		int start_x, start_y;
-
 		public override void BeforeRender ()
 		{
-			double distanceScale = StartPoint.Distance (EndPoint);
+			double distanceScaleSquared = StartPoint.DistanceSquared (EndPoint);
 
 			start_x = (int) StartPoint.X;
 			start_y = (int) StartPoint.Y;
-
-			inv_distance_scale = distanceScale switch {
+			inv_distance_scale = distanceScaleSquared switch {
 				0 => 0,
-				_ => 1f / distanceScale,
+				_ => 1d / Math.Sqrt (distanceScaleSquared),
 			};
 
 			base.BeforeRender ();
@@ -132,14 +137,18 @@ public static class GradientRenderers
 			int dx = x - start_x;
 			int dy = y - start_y;
 
-			double distance = Math.Sqrt (dx * dx + dy * dy);
-
-			double result = distance * inv_distance_scale;
+			double result =
+				inv_distance_scale == 0
+				? 1.0
+				: Mathematics.Magnitude<double> (dx, dy) * inv_distance_scale;
 
 			if (result < 0.0)
 				return 0;
 
-			return result > 1.0 ? (byte) 255 : (byte) (result * 255f);
+			return
+				result > 1.0
+				? (byte) 255
+				: (byte) (result * 255f);
 		}
 	}
 

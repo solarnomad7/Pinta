@@ -12,13 +12,12 @@ using System.Collections.Immutable;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class GaussianBlurEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsBlursGaussianBlur;
+	public override string Icon => Resources.Icons.EffectsBlursGaussianBlur;
 
 	public sealed override bool IsTileable => true;
 
@@ -30,17 +29,13 @@ public sealed class GaussianBlurEffect : BaseEffect
 
 	public GaussianBlurData Data => (GaussianBlurData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-	public GaussianBlurEffect (IServiceProvider services)
+	public GaussianBlurEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new GaussianBlurData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	#region Algorithm Code Ported From PDN
 
@@ -144,14 +139,14 @@ public sealed class GaussianBlurEffect : BaseEffect
 				wcSum >>= 8;
 
 				if (waSum == 0 || wcSum == 0) {
-					dst_row[rect.Left].Bgra = 0;
+					dst_row[rect.Left] = ColorBgra.Zero;
 				} else {
 					byte alpha = (byte) (aSum / waSum);
 					byte blue = (byte) (bSum / wcSum);
 					byte green = (byte) (gSum / wcSum);
 					byte red = (byte) (rSum / wcSum);
 
-					dst_row[rect.Left].Bgra = ColorBgra.FromBgra (blue, green, red, alpha).ToPremultipliedAlpha ().Bgra;
+					dst_row[rect.Left] = ColorBgra.FromBgra (blue, green, red, alpha).ToPremultipliedAlpha ();
 				}
 
 				for (int x = rect.Left + 1; x <= rect.Right; ++x) {
@@ -228,14 +223,14 @@ public sealed class GaussianBlurEffect : BaseEffect
 					wcSum >>= 8;
 
 					if (waSum == 0 || wcSum == 0) {
-						dst_row[x].Bgra = 0;
+						dst_row[x] = ColorBgra.Zero;
 					} else {
 						byte alpha = (byte) (aSum / waSum);
 						byte blue = (byte) (bSum / wcSum);
 						byte green = (byte) (gSum / wcSum);
 						byte red = (byte) (rSum / wcSum);
 
-						dst_row[x].Bgra = ColorBgra.FromBgra (blue, green, red, alpha).ToPremultipliedAlpha ().Bgra;
+						dst_row[x] = ColorBgra.FromBgra (blue, green, red, alpha).ToPremultipliedAlpha ();
 					}
 				}
 			}
@@ -245,7 +240,8 @@ public sealed class GaussianBlurEffect : BaseEffect
 
 	public sealed class GaussianBlurData : EffectData
 	{
-		[Caption ("Radius"), MinimumValue (0), MaximumValue (200)]
+		[Caption ("Radius")]
+		[MinimumValue (0), MaximumValue (200)]
 		public int Radius { get; set; } = 2;
 
 		[Skip]

@@ -11,7 +11,6 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -35,148 +34,131 @@ public sealed class MandelbrotFractalEffect : BaseEffect
 	public MandelbrotFractalData Data
 		=> (MandelbrotFractalData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
+	private static readonly UnaryPixelOp invert_color = new UnaryPixelOps.Invert ();
+	private static readonly UnaryPixelOp pass_through = new UnaryPixelOps.Identity ();
+
 	private readonly IPaletteService palette;
-	private readonly IWorkspaceService workspace;
 	public MandelbrotFractalEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		palette = services.GetService<IPaletteService> ();
-		workspace = services.GetService<IWorkspaceService> ();
-		invert_effect = new (services);
 		EffectData = new MandelbrotFractalData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	// Algorithm Code Ported From PDN
 
 	private static readonly PointD offset_basis = new (X: -0.7, Y: -0.29);
 
-	private readonly InvertColorsEffect invert_effect;
-
 	private static readonly Mandelbrot fractal = new (
 		maxIterations: 1024,
 		maxSquared: 100_000);
 
-	private sealed record MandelbrotSettings (
-		Size canvasSize,
-		double invH,
-		double invZoom,
-		double invQuality,
-		int count,
-		double invCount,
-		RadiansAngle angleTheta,
-		int factor,
-		bool invertColors,
-		ColorGradient colorGradient);
-	private MandelbrotSettings CreateSettings (ImageSurface dst)
+	private readonly record struct MandelbrotSettings (
+		ColorGradient<ColorBgra> Gradient,
+		Matrix3x2D Rotation,
+		Size CanvasSize,
+		UnaryPixelOp PostProcessing,
+		double InverseHeight,
+		double InverseZoom,
+		double InverseQuality,
+		double InverseCount,
+		int Count,
+		int Factor);
+
+	private MandelbrotSettings CreateSettings (ImageSurface destination)
 	{
 		const double ZOOM_FACTOR = 20.0;
-		Size canvasSize = new (dst.Width, dst.Height);
-		double zoom = 1 + ZOOM_FACTOR * Data.Zoom;
-		int count = Data.Quality * Data.Quality + 1;
 
-		ColorGradient baseGradient =
+		// Reference to effect data, to prevent repeated casting
+		// TODO: Remove if and when reading the property doesn't require casting
+		var data = Data;
+
+		Size canvasSize = new (destination.Width, destination.Height);
+		double zoom = 1 + ZOOM_FACTOR * data.Zoom;
+		int count = data.Quality * data.Quality + 1;
+
+		var baseGradient =
 			GradientHelper
 			.CreateBaseGradientForEffect (
 				palette,
-				Data.ColorSchemeSource,
-				Data.ColorScheme,
-				Data.ColorSchemeSeed)
-			.Resized (0, 1023);
+				data.ColorSchemeSource,
+				data.ColorScheme,
+				data.ColorSchemeSeed)
+			.Resized (NumberRange.Create<double> (0, 1023));
 
 		return new (
 
-			canvasSize: canvasSize,
+			Gradient: data.ReverseColorScheme ? baseGradient.Reversed () : baseGradient,
+			Rotation: Matrix3x2D.CreateRotation (data.Angle.ToRadians ()),
+			CanvasSize: canvasSize,
+			PostProcessing: data.InvertColors ? invert_color : pass_through,
 
-			invH: 1.0 / canvasSize.Height,
-			invZoom: 1.0 / zoom,
+			InverseHeight: 1.0 / canvasSize.Height,
+			InverseZoom: 1.0 / zoom,
+			InverseQuality: 1.0 / data.Quality,
+			InverseCount: 1.0 / count,
 
-			invQuality: 1.0 / Data.Quality,
-
-			count: count,
-			invCount: 1.0 / count,
-			angleTheta: Data.Angle.ToRadians (),
-
-			factor: Data.Factor,
-
-			invertColors: Data.InvertColors,
-
-			colorGradient: Data.ReverseColorScheme ? baseGradient.Reversed () : baseGradient
-		);
+			Count: count,
+			Factor: data.Factor);
 	}
 
-	protected override void Render (ImageSurface src, ImageSurface dst, RectangleI roi)
+	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
 	{
-		MandelbrotSettings settings = CreateSettings (dst);
-		Span<ColorBgra> dst_data = dst.GetPixelData ();
-		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, settings.canvasSize))
-			dst_data[pixel.memoryOffset] = GetPixelColor (settings, pixel.coordinates);
-
-		if (settings.invertColors)
-			invert_effect.Render (dst, dst, [roi]);
+		MandelbrotSettings settings = CreateSettings (destination);
+		Span<ColorBgra> destinationData = destination.GetPixelData ();
+		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, settings.CanvasSize))
+			destinationData[pixel.memoryOffset] = GetPixelColor (settings, pixel.coordinates);
 	}
 
-	private static ColorBgra GetPixelColor (MandelbrotSettings settings, PointI target)
+	private static ColorBgra GetPixelColor (in MandelbrotSettings settings, PointI target)
 	{
-		int r = 0;
-		int g = 0;
-		int b = 0;
-		int a = 0;
+		ColorBgra.Blender aggregate = new ();
 
-		double baseU = ((2.0 * target.X) - settings.canvasSize.Width) * settings.invH;
-		double baseV = ((2.0 * target.Y) - settings.canvasSize.Height) * settings.invH;
+		double baseU = ((2.0 * target.X) - settings.CanvasSize.Width) * settings.InverseHeight;
+		double baseV = ((2.0 * target.Y) - settings.CanvasSize.Height) * settings.InverseHeight;
 
-		double deltaU = settings.invCount * settings.invH;
+		double deltaU = settings.InverseCount * settings.InverseHeight;
 
-		for (double i = 0; i < settings.count; i++) {
+		for (int i = 0; i < settings.Count; i++) {
 
-			double u = baseU + i * deltaU;
-			double v = baseV + (i * settings.invQuality % 1) * settings.invH;
+			PointD rel = new (
+				X: baseU + i * deltaU,
+				Y: baseV + (i * settings.InverseQuality % 1) * settings.InverseHeight);
 
-			double radius = Mathematics.Magnitude (u, v);
-			double theta = Math.Atan2 (v, u);
-			double thetaP = theta + settings.angleTheta.Radians;
-
-			double rotatedU = radius * Math.Cos (thetaP);
-			double rotatedV = radius * Math.Sin (thetaP);
+			PointD rotatedRel = rel.Transformed (settings.Rotation);
 
 			double m = fractal.Compute (
-				r: (rotatedU * settings.invZoom) + offset_basis.X,
-				i: (rotatedV * settings.invZoom) + offset_basis.Y,
-				factor: settings.factor);
+				r: (rotatedRel.X * settings.InverseZoom) + offset_basis.X,
+				i: (rotatedRel.Y * settings.InverseZoom) + offset_basis.Y,
+				factor: settings.Factor);
 
-			double c = 64 + settings.factor * m;
+			double c = Math.Clamp (
+				64 + settings.Factor * m,
+				settings.Gradient.Range.Lower,
+				settings.Gradient.Range.Upper);
 
-			double clamped_c = Math.Clamp (c, settings.colorGradient.StartPosition, settings.colorGradient.EndPosition);
-
-			ColorBgra colorAddend = settings.colorGradient.GetColor (clamped_c);
-
-			r += colorAddend.R;
-			g += colorAddend.G;
-			b += colorAddend.B;
-			a += colorAddend.A;
+			aggregate += settings.Gradient.GetColor (c);
 		}
 
-		return ColorBgra.FromBgra (
-			b: Utility.ClampToByte (b / settings.count),
-			g: Utility.ClampToByte (g / settings.count),
-			r: Utility.ClampToByte (r / settings.count),
-			a: Utility.ClampToByte (a / settings.count)
-		);
+		ColorBgra blended = aggregate.Blend ();
+
+		return settings.PostProcessing.Apply (blended);
 	}
 
 	public sealed class MandelbrotFractalData : EffectData
 	{
-		[Caption ("Factor"), MinimumValue (1), MaximumValue (10)]
+		[Caption ("Factor")]
+		[MinimumValue (1), MaximumValue (10)]
 		public int Factor { get; set; } = 1;
 
-		[Caption ("Quality"), MinimumValue (1), MaximumValue (5)]
+		[Caption ("Quality")]
+		[MinimumValue (1), MaximumValue (5)]
 		public int Quality { get; set; } = 2;
 
-		[Caption ("Zoom"), MinimumValue (0), MaximumValue (100)]
+		[Caption ("Zoom")]
+		[MinimumValue (0), MaximumValue (100), IncrementValue (0.5)]
 		public double Zoom { get; set; } = 10;
 
 		[Caption ("Angle")]
@@ -186,9 +168,11 @@ public sealed class MandelbrotFractalEffect : BaseEffect
 		public ColorSchemeSource ColorSchemeSource { get; set; } = ColorSchemeSource.PresetGradient;
 
 		[Caption ("Color Scheme")]
+		[VisibleWhen (nameof (ShowColorScheme))]
 		public PresetGradients ColorScheme { get; set; } = PresetGradients.Electric;
 
 		[Caption ("Random Color Scheme Seed")]
+		[VisibleWhen (nameof (ShowColorSchemeSeed))]
 		public RandomSeed ColorSchemeSeed { get; set; } = new (0);
 
 		[Caption ("Reverse Color Scheme")]
@@ -196,5 +180,11 @@ public sealed class MandelbrotFractalEffect : BaseEffect
 
 		[Caption ("Invert Colors")]
 		public bool InvertColors { get; set; } = false;
+
+		[Skip]
+		public bool ShowColorScheme => ColorSchemeSource == ColorSchemeSource.PresetGradient;
+
+		[Skip]
+		public bool ShowColorSchemeSeed => ColorSchemeSource == ColorSchemeSource.Random;
 	}
 }

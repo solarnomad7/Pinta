@@ -11,7 +11,6 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -20,7 +19,7 @@ public sealed class GlowEffect : BaseEffect
 	private readonly UserBlendOps.ScreenBlendOp screen_blend_op;
 	private readonly IServiceProvider services;
 
-	public override string Icon => Pinta.Resources.Icons.EffectsPhotoGlow;
+	public override string Icon => Resources.Icons.EffectsPhotoGlow;
 
 	public sealed override bool IsTileable => true;
 
@@ -32,19 +31,15 @@ public sealed class GlowEffect : BaseEffect
 
 	public GlowData Data => (GlowData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
 	public GlowEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new GlowData ();
 		screen_blend_op = new UserBlendOps.ScreenBlendOp ();
 		this.services = services;
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	#region Algorithm Code Ported From PDN
 	public override void Render (ImageSurface src, ImageSurface dest, ReadOnlySpan<RectangleI> rois)
@@ -53,10 +48,8 @@ public sealed class GlowEffect : BaseEffect
 		blurEffect.Data.Radius = Data.Radius;
 		blurEffect.Render (src, dest, rois);
 
-		BrightnessContrastEffect contrastEffect = new (services);
-		contrastEffect.Data.Brightness = Data.Brightness;
-		contrastEffect.Data.Contrast = Data.Contrast;
-		contrastEffect.Render (dest, dest, rois);
+		BrightnessContrastPixelOp contrastOp = new (brightness: Data.Brightness, contrast: Data.Contrast);
+		contrastOp.Apply (dest, dest, rois);
 
 		var dst_data = dest.GetPixelData ();
 		var src_data = src.GetReadOnlyPixelData ();
@@ -75,13 +68,16 @@ public sealed class GlowEffect : BaseEffect
 
 	public sealed class GlowData : EffectData
 	{
-		[Caption ("Radius"), MinimumValue (1), MaximumValue (20)]
+		[Caption ("Radius")]
+		[MinimumValue (1), MaximumValue (20)]
 		public int Radius { get; set; } = 6;
 
-		[Caption ("Brightness"), MinimumValue (-100), MaximumValue (100)]
+		[Caption ("Brightness")]
+		[MinimumValue (-100), MaximumValue (100)]
 		public int Brightness { get; set; } = 10;
 
-		[Caption ("Contrast"), MinimumValue (-100), MaximumValue (100)]
+		[Caption ("Contrast")]
+		[MinimumValue (-100), MaximumValue (100)]
 		public int Contrast { get; set; } = 10;
 	}
 }

@@ -12,48 +12,48 @@ using System.Collections.Immutable;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class TwistEffect : BaseEffect
 {
-	public override string Icon => Resources.Icons.EffectsDistortTwist;
+	public override string Icon
+		=> Resources.Icons.EffectsDistortTwist;
 
-	public sealed override bool IsTileable => true;
+	public sealed override bool IsTileable
+		=> true;
 
-	public override string Name => Translations.GetString ("Twist");
+	public override string Name
+		=> Translations.GetString ("Twist");
 
-	public override bool IsConfigurable => true;
+	public override bool IsConfigurable
+		=> true;
 
-	public override string EffectMenuCategory => Translations.GetString ("Distort");
+	public override string EffectMenuCategory
+		=> Translations.GetString ("Distort");
 
-	public TwistData Data => (TwistData) EffectData!;  // NRT - Set in constructor
+	public TwistData Data
+		=> (TwistData) EffectData!; // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
 	private readonly ILivePreview live_preview;
-	private readonly IWorkspaceService workspace;
+	private readonly IPaletteService palette;
 	public TwistEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		live_preview = services.GetService<ILivePreview> ();
-		workspace = services.GetService<IWorkspaceService> ();
+		palette = services.GetService<IPaletteService> ();
 		EffectData = new TwistData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	// Algorithm Code Ported From PDN
-	protected override void Render (
-		ImageSurface source,
-		ImageSurface destination,
-		RectangleI roi)
+	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
 	{
-		TwistSettings settings = CreateSettings ();
+		TwistSettings settings = CreateSettings (destination);
 		ReadOnlySpan<ColorBgra> sourceData = source.GetReadOnlyPixelData ();
 		Span<ColorBgra> destinationData = destination.GetPixelData ();
-		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, source.GetSize ()))
+		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, settings.Size))
 			destinationData[pixel.memoryOffset] = GetFinalPixelColor (
 				settings,
 				source,
@@ -62,76 +62,136 @@ public sealed class TwistEffect : BaseEffect
 	}
 
 	private static ColorBgra GetFinalPixelColor (
-		TwistSettings settings,
-		ImageSurface src,
+		in TwistSettings settings,
+		ImageSurface source,
 		ReadOnlySpan<ColorBgra> sourceData,
 		PixelOffset pixel)
 	{
-		float j = pixel.coordinates.Y - (settings.HalfHeight + settings.RenderBounds.Top);
-		float i = pixel.coordinates.X - (settings.HalfWidth + settings.RenderBounds.Left);
+		PointD fromCenter = new (
+			X: pixel.coordinates.X - settings.Center.X,
+			Y: pixel.coordinates.Y - settings.Center.Y);
 
-		if (i * i + j * j > (settings.Maxrad + 1) * (settings.Maxrad + 1))
+		if (fromCenter.MagnitudeSquared () > settings.DistanceThresholdSquared)
 			return sourceData[pixel.memoryOffset];
 
-		int b = 0;
-		int g = 0;
-		int r = 0;
-		int a = 0;
-
 		int antialiasSamples = settings.AntialiasPoints.Length;
+		ColorBgra.Blender aggregate = new ();
 
-		for (int p = 0; p < antialiasSamples; ++p) {
-
-			float u = i + (float) settings.AntialiasPoints[p].X;
-			float v = j + (float) settings.AntialiasPoints[p].Y;
-
-			double radialDistance = Math.Sqrt (u * u + v * v);
-			double originalTheta = Math.Atan2 (v, u);
-			double radialFactor = 1 - radialDistance / settings.Maxrad;
-			double twistAmount = (radialFactor < 0) ? 0 : (radialFactor * radialFactor * radialFactor);
-			double twistedTheta = originalTheta + (twistAmount * settings.Twist / 100);
-
-			PointI samplePosition = new (
-				X: (int) (settings.HalfWidth + settings.RenderBounds.Left + (float) (radialDistance * Math.Cos (twistedTheta))),
-				Y: (int) (settings.HalfHeight + settings.RenderBounds.Top + (float) (radialDistance * Math.Sin (twistedTheta)))
-			);
-
-			ColorBgra sample = src.GetColorBgra (sourceData, src.Width, samplePosition);
-
-			b += sample.B;
-			g += sample.G;
-			r += sample.R;
-			a += sample.A;
+		for (int i = 0; i < antialiasSamples; ++i) {
+			PointD offset = settings.AntialiasPoints[i];
+			PointD location = fromCenter + offset;
+			aggregate += GetSampleColor (
+				settings,
+				source,
+				sourceData,
+				sourceData[pixel.memoryOffset],
+				location);
 		}
-		return ColorBgra.FromBgra (
-			(byte) (b / antialiasSamples),
-			(byte) (g / antialiasSamples),
-			(byte) (r / antialiasSamples),
-			(byte) (a / antialiasSamples));
+
+		return aggregate.Blend ();
 	}
 
-	private sealed record TwistSettings (
-		RectangleI RenderBounds,
-		float HalfWidth,
-		float HalfHeight,
-		float Maxrad,
-		float Twist,
+	private static ColorBgra GetSampleColor (
+		in TwistSettings settings,
+		ImageSurface source,
+		ReadOnlySpan<ColorBgra> sourceData,
+		ColorBgra original,
+		PointD location)
+	{
+		double radialDistanceSquared = location.MagnitudeSquared ();
+
+		// If sample falls outside twist circle, it just samples the original
+		if (radialDistanceSquared > settings.MaxRadiusSquared)
+			return original;
+
+		double radialDistance = Math.Sqrt (radialDistanceSquared); // Guaranteed to be > 0 (see previous check)
+		double radialFactor = 1.0d - radialDistance / settings.MaxRadius;
+		double twistAmount = radialFactor * radialFactor * radialFactor;
+		RadiansAngle localTwist = new (twistAmount * settings.Twist);
+
+		Matrix3x2D rotation = Matrix3x2D.CreateRotation (localTwist);
+		PointD rotatedLocation = location.Transformed (rotation);
+
+		PointI samplePosition = (settings.Center + rotatedLocation).ToInt ();
+
+		if (
+			samplePosition.X >= 0 && samplePosition.X < settings.Size.Width
+			&& samplePosition.Y >= 0 && samplePosition.Y < settings.Size.Height
+		) return source.GetColorBgra (sourceData, settings.Size.Width, samplePosition);
+
+		// Cases that don't require calculation of point with offset
+		switch (settings.EdgeBehavior) {
+			case EdgeBehavior.Primary:
+				return settings.PrimaryColor;
+			case EdgeBehavior.Secondary:
+				return settings.SecondaryColor;
+			case EdgeBehavior.Transparent:
+				return ColorBgra.Transparent;
+			case EdgeBehavior.Original:
+				return original;
+		}
+
+		// Remaining cases
+		PointF rotatedLocationWithOffset = new (
+			(float) (settings.Center.X + rotatedLocation.X),
+			(float) (settings.Center.Y + rotatedLocation.Y));
+		return settings.EdgeBehavior switch {
+			EdgeBehavior.Clamp => source.GetBilinearSampleClamped (
+				sourceData,
+				settings.Size.Width,
+				settings.Size.Height,
+				rotatedLocationWithOffset.X,
+				rotatedLocationWithOffset.Y),
+			EdgeBehavior.Wrap => source.GetBilinearSampleWrapped (
+				sourceData,
+				settings.Size.Width,
+				settings.Size.Height,
+				rotatedLocationWithOffset.X,
+				rotatedLocationWithOffset.Y),
+			EdgeBehavior.Reflect => source.GetBilinearSampleReflected (
+				sourceData,
+				settings.Size.Width,
+				settings.Size.Height,
+				rotatedLocationWithOffset.X,
+				rotatedLocationWithOffset.Y),
+			_ => original,
+		};
+	}
+
+	private readonly record struct TwistSettings (
+		PointD Center,
+		Size Size,
+		ColorBgra PrimaryColor,
+		ColorBgra SecondaryColor,
+		double DistanceThresholdSquared,
+		double MaxRadius,
+		double MaxRadiusSquared,
+		double Twist,
+		EdgeBehavior EdgeBehavior,
 		ImmutableArray<PointD> AntialiasPoints);
 
-	private TwistSettings CreateSettings ()
+	private TwistSettings CreateSettings (ImageSurface destination)
 	{
+		TwistData data = Data;
 		RectangleI renderBounds = live_preview.RenderBounds;
-		float preliminaryTwist = -Data.Amount;
-		float hw = renderBounds.Width / 2.0f;
-		float hh = renderBounds.Height / 2.0f;
+		double preliminaryTwist = -data.Amount;
+		double halfWidth = renderBounds.Width / 2.0d;
+		double halfHeight = renderBounds.Height / 2.0d;
+		double radiusBasis = Math.Min (halfWidth, halfHeight);
+		double maxRadius = radiusBasis * (data.RadiusPercentage / 100.0d);
 		return new (
-			RenderBounds: renderBounds,
-			HalfWidth: hw,
-			HalfHeight: hh,
-			Maxrad: Math.Min (hw, hh),
-			Twist: preliminaryTwist * preliminaryTwist * Math.Sign (preliminaryTwist),
-			AntialiasPoints: InitializeAntialiasPoints (Data.Antialias)
-		);
+			Center: new (
+				X: halfWidth + renderBounds.Left + (data.CenterOffset.Horizontal * halfWidth),
+				Y: halfHeight + renderBounds.Top + (data.CenterOffset.Vertical * halfHeight)),
+			PrimaryColor: palette.PrimaryColor.ToColorBgra (),
+			SecondaryColor: palette.SecondaryColor.ToColorBgra (),
+			Size: destination.GetSize (),
+			DistanceThresholdSquared: (maxRadius + 1) * (maxRadius + 1),
+			MaxRadius: maxRadius,
+			MaxRadiusSquared: maxRadius * maxRadius,
+			Twist: preliminaryTwist * preliminaryTwist * Math.Sign (preliminaryTwist) / 100,
+			EdgeBehavior: data.EdgeBehavior,
+			AntialiasPoints: InitializeAntialiasPoints (data.Antialias));
 	}
 
 	private static ImmutableArray<PointD> InitializeAntialiasPoints (int antiAliasLevel)
@@ -140,20 +200,32 @@ public sealed class TwistEffect : BaseEffect
 		var antiAliasPoints = ImmutableArray.CreateBuilder<PointD> (antiAliasSample);
 		antiAliasPoints.Count = antiAliasSample;
 		for (int i = 0; i < antiAliasSample; ++i) {
-			float pre_pt_x = i * antiAliasLevel / (float) antiAliasSample;
-			float pt_x = pre_pt_x - ((int) pre_pt_x);
-			float pt_y = i / (float) antiAliasSample;
-			antiAliasPoints[i] = new (pt_x, pt_y);
+			double prePtX = i * antiAliasLevel / (double) antiAliasSample;
+			antiAliasPoints[i] = new (
+				X: prePtX - ((int) prePtX),
+				Y: i / (double) antiAliasSample);
 		}
 		return antiAliasPoints.MoveToImmutable ();
 	}
 
 	public sealed class TwistData : EffectData
 	{
-		[Caption ("Amount"), MinimumValue (-100), MaximumValue (100)]
+		[Caption ("Amount")]
+		[MinimumValue (-100), MaximumValue (100)]
 		public int Amount { get; set; } = 30;
 
-		[Caption ("Antialias"), MinimumValue (0), MaximumValue (5)]
+		[Caption ("Radius Percentage")]
+		[MinimumValue (0), MaximumValue (100)]
+		public int RadiusPercentage { get; set; } = 100;
+
+		[Caption ("Antialias")]
+		[MinimumValue (0), MaximumValue (5)]
 		public int Antialias { get; set; } = 2;
+
+		[Caption ("Center Offset")]
+		public CenterOffset<double> CenterOffset { get; set; }
+
+		[Caption ("Edge Behavior")]
+		public EdgeBehavior EdgeBehavior { get; set; } = EdgeBehavior.Clamp;
 	}
 }

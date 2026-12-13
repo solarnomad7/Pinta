@@ -1,22 +1,22 @@
-// 
+//
 // LayersListWidget.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
 //       Greg Lowe <greg@vis.net.nz>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -26,64 +26,112 @@
 // THE SOFTWARE.
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using Gtk;
 using Pinta.Core;
 
 namespace Pinta.Gui.Widgets;
 
-public sealed class LayersListView : ScrolledWindow
+[GObject.Subclass<Gtk.ScrolledWindow>]
+public sealed partial class LayersListView
 {
-	private readonly ListView view;
-	private readonly Gio.ListStore model;
-	private readonly Gtk.SingleSelection selection_model;
-	private readonly Gtk.SignalListItemFactory factory;
+	private Gio.ListStore list_model;
+	private Gtk.SingleSelection selection_model;
+	private Gtk.ListView list_view;
 	private Document? active_document;
+	private bool changing_selection = false;
 
-	public LayersListView ()
+	public static new LayersListView New ()
+		=> NewWithProperties ([]);
+
+	[MemberNotNull (nameof (list_model))]
+	[MemberNotNull (nameof (selection_model))]
+	[MemberNotNull (nameof (list_view))]
+	partial void Initialize ()
 	{
+		// --- Control creaton
+
+		Gio.ListStore listModel = Gio.ListStore.New (LayersListViewItem.GetGType ());
+
+		Gtk.SingleSelection selectionModel = Gtk.SingleSelection.New (listModel);
+		selectionModel.OnSelectionChanged += HandleSelectionChanged;
+
+		Gtk.SignalListItemFactory factory = Gtk.SignalListItemFactory.New ();
+		factory.OnSetup += HandleFactorySetup;
+		factory.OnBind += HandleFactoryBind;
+
+		Gtk.ListView listView = Gtk.ListView.New (selectionModel, factory);
+		listView.CanFocus = false;
+		listView.OnActivate += HandleRowActivated;
+
+		// --- Initialization (Gtk.Widget)
+
 		CanFocus = false;
 		SetSizeRequest (200, 200);
-		SetPolicy (PolicyType.Automatic, PolicyType.Automatic);
 
-		model = Gio.ListStore.New (LayersListViewItem.GetGType ());
+		// --- Initialization (Gtk.ScrolledWindow)
 
-		selection_model = Gtk.SingleSelection.New (model);
-		selection_model.OnSelectionChanged ((o, args) => HandleSelectionChanged (o, args));
+		SetPolicy (Gtk.PolicyType.Automatic, Gtk.PolicyType.Automatic);
+		SetChild (listView);
 
-		factory = Gtk.SignalListItemFactory.New ();
-		factory.OnSetup += (factory, args) => {
-			var item = (Gtk.ListItem) args.Object;
-			item.SetChild (new LayersListViewItemWidget ());
-		};
-		factory.OnBind += (factory, args) => {
-			var list_item = (Gtk.ListItem) args.Object;
-			var model_item = (LayersListViewItem) list_item.GetItem ()!;
-			var widget = (LayersListViewItemWidget) list_item.GetChild ()!;
-			widget.Update (model_item);
-		};
+		// --- References to keep
 
-		view = ListView.New (selection_model, factory);
-		view.CanFocus = false;
-		view.OnActivate += HandleRowActivated;
+		list_model = listModel;
+		selection_model = selectionModel;
+		list_view = listView;
 
-		SetChild (view);
+		// --- Other initialization (TODO: remove references to PintaCore)
 
 		PintaCore.Workspace.ActiveDocumentChanged += HandleActiveDocumentChanged;
 	}
 
-	private void HandleSelectionChanged (object? sender, GtkExtensions.SelectionChangedSignalArgs e)
+	private static void HandleFactorySetup (
+		Gtk.SignalListItemFactory factory,
+		Gtk.SignalListItemFactory.SetupSignalArgs args)
+	{
+		var item = (Gtk.ListItem) args.Object;
+		item.SetChild (LayersListViewItemWidget.New ());
+	}
+
+	private static void HandleFactoryBind (
+		Gtk.SignalListItemFactory factory,
+		Gtk.SignalListItemFactory.BindSignalArgs args)
+	{
+		var list_item = (Gtk.ListItem) args.Object;
+		var model_item = (LayersListViewItem) list_item.GetItem ()!;
+		var widget = (LayersListViewItemWidget) list_item.GetChild ()!;
+		widget.SetItem (model_item);
+	}
+
+	private void HandleSelectionChanged (
+		Gtk.SelectionModel sender,
+		EventArgs e)
 	{
 		ArgumentNullException.ThrowIfNull (active_document);
 
-		int model_idx = (int) selection_model.Selected;
-		int doc_idx = active_document.Layers.Count () - 1 - model_idx;
+		// If changing the current layer causes a history item to be added, ensure we
+		// don't end up in an infinite loop when HandleHistoryChanged updates the
+		// selection (see bug #1463)
+		if (changing_selection)
+			return;
 
-		if (active_document.Layers.CurrentUserLayerIndex != doc_idx)
-			active_document.Layers.SetCurrentUserLayer (doc_idx);
+		try {
+			changing_selection = true;
+
+			int model_idx = (int) selection_model.Selected;
+			int doc_idx = active_document.Layers.Count () - 1 - model_idx;
+
+			if (active_document.Layers.CurrentUserLayerIndex != doc_idx) {
+				active_document.Layers.SetCurrentUserLayer (doc_idx);
+			}
+		} finally {
+			changing_selection = false;
+		}
 	}
 
-	private void HandleRowActivated (ListView sender, ListView.ActivateSignalArgs args)
+	private void HandleRowActivated (
+		Gtk.ListView sender,
+		Gtk.ListView.ActivateSignalArgs args)
 	{
 		// Open the layer properties dialog
 		PintaCore.Actions.Layers.Properties.Activate ();
@@ -91,7 +139,10 @@ public sealed class LayersListView : ScrolledWindow
 
 	private void HandleActiveDocumentChanged (object? sender, EventArgs e)
 	{
-		var doc = PintaCore.Workspace.HasOpenDocuments ? PintaCore.Workspace.ActiveDocument : null;
+		Document? doc =
+			PintaCore.Workspace.HasOpenDocuments
+			? PintaCore.Workspace.ActiveDocument
+			: null;
 
 		if (active_document == doc)
 			return;
@@ -107,40 +158,39 @@ public sealed class LayersListView : ScrolledWindow
 		}
 
 		// Clear out old items and rebuild.
-		model.RemoveMultiple (0, model.GetNItems ());
-
-		if (doc is not null) {
-			foreach (var layer in doc.Layers.UserLayers.Reverse ()) {
-				model.Append (new LayersListViewItem (doc, layer));
-			}
-
-			doc.History.HistoryItemAdded += HandleHistoryChanged;
-			doc.History.ActionUndone += HandleHistoryChanged;
-			doc.History.ActionRedone += HandleHistoryChanged;
-			doc.Layers.LayerAdded += HandleLayerAdded;
-			doc.Layers.LayerRemoved += HandleLayerRemoved;
-			doc.Layers.SelectedLayerChanged += HandleSelectedLayerChanged;
-			doc.Layers.LayerPropertyChanged += HandleLayerPropertyChanged;
-		}
+		list_model.RemoveMultiple (0, list_model.GetNItems ());
 
 		active_document = doc;
+		if (doc is null)
+			return;
+
+		foreach (var layer in doc.Layers.UserLayers.Reverse ())
+			list_model.Append (LayersListViewItem.New (doc, layer));
+
+		// Update our selection to match the document's active layer.
+		int currentModelIndex = doc.Layers.Count () - 1 - doc.Layers.CurrentUserLayerIndex;
+		selection_model.SelectItem ((uint) currentModelIndex, unselectRest: true);
+		list_view.ScrollToSelectedItem (selection_model);
+
+		doc.History.HistoryItemAdded += HandleHistoryChanged;
+		doc.History.ActionUndone += HandleHistoryChanged;
+		doc.History.ActionRedone += HandleHistoryChanged;
+		doc.Layers.LayerAdded += HandleLayerAdded;
+		doc.Layers.LayerRemoved += HandleLayerRemoved;
+		doc.Layers.SelectedLayerChanged += HandleSelectedLayerChanged;
+		doc.Layers.LayerPropertyChanged += HandleLayerPropertyChanged;
 	}
 
 	private void HandleHistoryChanged (object? sender, EventArgs e)
 	{
 		ArgumentNullException.ThrowIfNull (active_document);
 
-		// Recreate all the widgets.
-		// This update should ideally be done by changing gobject properties instead, but we don't have the ability to add custom properties yet
-		uint selected_idx = selection_model.Selected;
-		for (uint i = 0; i < model.GetNItems (); ++i) {
-			int layer_idx = active_document.Layers.Count () - 1 - (int) i;
-			model.Remove (i);
-			model.Insert (i, new LayersListViewItem (active_document, active_document.Layers[layer_idx]));
+		// Update the list view items to refresh their corresponding widgets.
+		// This update should ideally be done through gobject property bindings instead, but we don't have the ability to add custom properties yet
+		for (uint i = 0; i < list_model.GetNItems (); ++i) {
+			LayersListViewItem item = (LayersListViewItem) list_model.GetObject (i)!;
+			item.NotifyLayerModified ();
 		}
-
-		// Restore the selection.
-		selection_model.Selected = selected_idx;
 	}
 
 	private void HandleLayerAdded (object? sender, IndexEventArgs e)
@@ -148,7 +198,8 @@ public sealed class LayersListView : ScrolledWindow
 		ArgumentNullException.ThrowIfNull (active_document);
 
 		int index = active_document.Layers.Count () - 1 - e.Index;
-		model.Insert ((uint) index, new LayersListViewItem (active_document, active_document.Layers[e.Index]));
+		list_model.Insert ((uint) index, LayersListViewItem.New (active_document, active_document.Layers[e.Index]));
+		list_view.ScrollToSelectedItem (selection_model);
 	}
 
 	private void HandleLayerRemoved (object? sender, IndexEventArgs e)
@@ -156,7 +207,8 @@ public sealed class LayersListView : ScrolledWindow
 		ArgumentNullException.ThrowIfNull (active_document);
 
 		// Note: don't need to subtract 1 because the layer has already been removed from the document.
-		model.Remove ((uint) (active_document.Layers.Count () - e.Index));
+		list_model.Remove ((uint) (active_document.Layers.Count () - e.Index));
+		list_view.ScrollToSelectedItem (selection_model);
 	}
 
 	private void HandleSelectedLayerChanged (object? sender, EventArgs e)
@@ -165,6 +217,7 @@ public sealed class LayersListView : ScrolledWindow
 
 		int index = active_document.Layers.Count () - 1 - active_document.Layers.CurrentUserLayerIndex;
 		selection_model.SelectItem ((uint) index, unselectRest: true);
+		list_view.ScrollToSelectedItem (selection_model);
 	}
 
 	private void HandleLayerPropertyChanged (object? sender, EventArgs e)

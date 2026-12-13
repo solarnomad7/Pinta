@@ -1,21 +1,21 @@
-// 
+//
 // PointPicker.cs
-//  
+//
 // Author:
 //       Olivier Dufour <olivier.duff@gmail.com>
-// 
+//
 // Copyright (c) 2010 Olivier Dufour
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,99 +25,112 @@
 // THE SOFTWARE.
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using Pinta.Core;
 
 namespace Pinta.Gui.Widgets;
 
-public sealed class PointPickerWidget : Gtk.Box
+[GObject.Subclass<Gtk.Box>]
+public sealed partial class PointPickerWidget
 {
-	private readonly Size image_size;
-	private readonly Gtk.Label title_label;
+	private Size image_size;
+	private Gtk.Label title_label;
 
-	private readonly Gtk.Button button_reset_x;
-	private readonly Gtk.Button button_reset_y;
+	private Gtk.Button button_reset_x;
+	private Gtk.Button button_reset_y;
 
-	private readonly Gtk.SpinButton spin_x;
-	private readonly Gtk.SpinButton spin_y;
+	private Gtk.SpinButton spin_x;
+	private Gtk.SpinButton spin_y;
 
-	private readonly PointPickerGraphic point_picker_graphic;
+	private PointPickerGraphic point_picker_graphic;
 
-	private readonly PointI adjusted_initial_point;
+	private PointI adjusted_initial_point;
 
 	bool active = true;
 
-	public PointPickerWidget (
-		Size imageSize,
-		PointI initialPoint)
+	[MemberNotNull (nameof (title_label), nameof (button_reset_x), nameof (button_reset_y))]
+	[MemberNotNull (nameof (spin_x), nameof (spin_y), nameof (point_picker_graphic))]
+	partial void Initialize ()
 	{
 		// --- Build
 
-		const int spacing = 6;
+		const int SPACING = 6;
 
-		adjusted_initial_point = AdjustToWidgetSize (imageSize, initialPoint);
+		BoxStyle spacedHorizontal = new (
+			orientation: Gtk.Orientation.Horizontal,
+			spacing: SPACING);
+
+		BoxStyle spacedVertical = new (
+			orientation: Gtk.Orientation.Vertical,
+			spacing: SPACING);
 
 		// --- Section label + line
 
-		Gtk.Label titleLabel = new ();
+		Gtk.Label titleLabel = Gtk.Label.New (null);
 		titleLabel.AddCssClass (AdwaitaStyles.Title4);
 
-		Gtk.Box labelAndTitle = new () { Spacing = spacing };
-		labelAndTitle.SetOrientation (Gtk.Orientation.Horizontal);
-		labelAndTitle.Append (titleLabel);
+		Gtk.Box labelAndTitle = GtkExtensions.Box (
+			spacedHorizontal,
+			[titleLabel]);
 
 		// --- PointPickerGraphic
 
-		PointPickerGraphic pointPickerGraphic = new () {
-			Hexpand = true,
-			Halign = Gtk.Align.Center,
-		};
+		PointPickerGraphic pointPickerGraphic = PointPickerGraphic.New ();
+		pointPickerGraphic.Hexpand = true;
+		pointPickerGraphic.Halign = Gtk.Align.Center;
 
 		// --- X spinner
 
 		Gtk.Label xLabel = Gtk.Label.New ("X:");
-		Gtk.SpinButton spinX = CreateSpinX (imageSize);
+		Gtk.SpinButton spinX = CreateSpinButton ();
 		Gtk.Button buttonResetX = CreateResetButton ();
 
 		// --- Y spinner
 
 		Gtk.Label yLabel = Gtk.Label.New ("Y:");
-		Gtk.SpinButton spinY = CreateSpinY (imageSize);
+		Gtk.SpinButton spinY = CreateSpinButton ();
 		Gtk.Button buttonResetY = CreateResetButton ();
 
 		// --- Vbox for spinners
 
-		Gtk.Box xControls = new () { Spacing = spacing };
-		xControls.SetOrientation (Gtk.Orientation.Horizontal);
-		xControls.Append (xLabel);
-		xControls.Append (spinX);
-		xControls.Append (buttonResetX);
+		Gtk.Box xControls = GtkExtensions.Box (
+			spacedHorizontal,
+			[
+				xLabel,
+				spinX,
+				buttonResetX,
+			]);
 
-		Gtk.Box yControls = new () { Spacing = spacing };
-		yControls.SetOrientation (Gtk.Orientation.Horizontal);
-		yControls.Append (yLabel);
-		yControls.Append (spinY);
-		yControls.Append (buttonResetY);
+		Gtk.Box yControls = GtkExtensions.Box (
+			spacedHorizontal,
+			[
+				yLabel,
+				spinY,
+				buttonResetY,
+			]);
 
-		Gtk.Box spinnersBox = new () { Spacing = spacing };
-		spinnersBox.SetOrientation (Gtk.Orientation.Vertical);
-		spinnersBox.Append (xControls);
-		spinnersBox.Append (yControls);
+		Gtk.Box spinnersBox = GtkExtensions.Box (
+			spacedVertical,
+			[
+				xControls,
+				yControls,
+			]);
 
-		Gtk.Box pointPickerBox = new () { Spacing = spacing };
-		pointPickerBox.SetOrientation (Gtk.Orientation.Horizontal);
-		pointPickerBox.Append (pointPickerGraphic);
-		pointPickerBox.Append (spinnersBox);
+		Gtk.Box pointPickerBox = GtkExtensions.Box (
+			spacedHorizontal,
+			[
+				pointPickerGraphic,
+				spinnersBox,
+			]);
 
 		// --- Main layout
 
 		SetOrientation (Gtk.Orientation.Vertical);
-		Spacing = spacing;
+		Spacing = SPACING;
 		Append (labelAndTitle);
 		Append (pointPickerBox);
 
 		// --- References to keep
-
-		image_size = imageSize;
 
 		title_label = titleLabel;
 
@@ -132,42 +145,53 @@ public sealed class PointPickerWidget : Gtk.Box
 		OnRealize += (_, _) => HandleShown ();
 	}
 
-	private static Gtk.Button CreateResetButton ()
-		=> new () {
-			IconName = Resources.StandardIcons.GoPrevious,
-			WidthRequest = 28,
-			HeightRequest = 24,
-			CanFocus = true,
-			UseUnderline = true,
-			Valign = Gtk.Align.Start,
-		};
-
-	private static Gtk.SpinButton CreateSpinX (Size imageSize)
+	private void Configure (IWorkspaceService workspace, PointI initialPoint, bool adjustToWidgetSize)
 	{
-		Gtk.SpinButton result = Gtk.SpinButton.NewWithRange (0, 100, 1);
-		result.CanFocus = true;
-		result.ClimbRate = 1;
-		result.Numeric = true;
-		result.Adjustment!.PageIncrement = 10;
-		result.Valign = Gtk.Align.Start;
-		result.Adjustment!.Upper = imageSize.Width;
-		result.Adjustment!.Lower = 0;
-		result.SetActivatesDefaultImmediate (true);
-		return result;
+		point_picker_graphic.Configure (workspace);
+
+		Size imageSize = workspace.ImageSize;
+
+		adjusted_initial_point =
+			adjustToWidgetSize
+				? AdjustToWidgetSize (imageSize, initialPoint)
+				: initialPoint;
+
+		spin_x.Adjustment!.Upper = imageSize.Width;
+		spin_y.Adjustment!.Upper = imageSize.Height;
+
+		image_size = imageSize;
 	}
 
-	private static Gtk.SpinButton CreateSpinY (Size imageSize)
+	public static PointPickerWidget New (IWorkspaceService workspace, PointI initialPoint, bool adjustToWidgetSize = true)
 	{
-		Gtk.SpinButton result = Gtk.SpinButton.NewWithRange (0, 100, 1);
-		result.CanFocus = true;
-		result.ClimbRate = 1;
-		result.Numeric = true;
-		result.Adjustment!.PageIncrement = 10;
-		result.Valign = Gtk.Align.Start;
-		result.Adjustment!.Upper = imageSize.Height;
-		result.Adjustment!.Lower = 0;
-		result.SetActivatesDefaultImmediate (true);
-		return result;
+		PointPickerWidget widget = NewWithProperties ([]);
+		widget.Configure (workspace, initialPoint, adjustToWidgetSize);
+		return widget;
+	}
+
+	private static Gtk.Button CreateResetButton ()
+	{
+		Gtk.Button button = Gtk.Button.NewFromIconName (Resources.StandardIcons.GoPrevious);
+		button.WidthRequest = 28;
+		button.HeightRequest = 24;
+		button.CanFocus = true;
+		button.UseUnderline = true;
+		button.Valign = Gtk.Align.Start;
+		return button;
+	}
+
+	private static Gtk.SpinButton CreateSpinButton ()
+	{
+		Gtk.SpinButton spinX = Gtk.SpinButton.NewWithRange (0, 100, 1);
+		spinX.CanFocus = true;
+		spinX.ClimbRate = 1;
+		spinX.Numeric = true;
+		spinX.Adjustment!.PageIncrement = 10;
+		spinX.Valign = Gtk.Align.Start;
+		spinX.Adjustment!.Upper = 0;
+		spinX.Adjustment!.Lower = 0;
+		spinX.SetActivatesDefaultImmediate (true);
+		return spinX;
 	}
 
 	private static PointI AdjustToWidgetSize (
@@ -238,18 +262,17 @@ public sealed class PointPickerWidget : Gtk.Box
 		point_picker_graphic.Init (adjusted_initial_point);
 	}
 
-	private void ResetX (object? sender, EventArgs e)
+	private void ResetX (Gtk.Button sender, EventArgs e)
 	{
 		spin_x.Value = adjusted_initial_point.X;
 	}
 
-	private void ResetY (object? sender, EventArgs e)
+	private void ResetY (Gtk.Button sender, EventArgs e)
 	{
 		spin_y.Value = adjusted_initial_point.Y;
 	}
 
+	public event EventHandler? PointPicked;
 	private void OnPointPicked ()
 		=> PointPicked?.Invoke (this, EventArgs.Empty);
-
-	public event EventHandler? PointPicked;
 }

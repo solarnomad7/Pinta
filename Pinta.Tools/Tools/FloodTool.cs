@@ -8,24 +8,24 @@
 /////////////////////////////////////////////////////////////////////////////////
 
 // Additional code:
-// 
+//
 // FloodTool.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -51,12 +51,10 @@ public abstract class FloodTool : BaseTool
 
 	public FloodTool (IServiceProvider services) : base (services) { }
 
-	protected bool IsContinguousMode => ModeDropDown.SelectedItem.GetTagOrDefault (true);
+	protected bool IsGlobalMode => ModeDropDown.SelectedItem.GetTagOrDefault (false);
 	protected float Tolerance => (float) (ToleranceSlider.GetValue () / 100);
 	protected virtual bool CalculatePolygonSet => true;
 	protected bool LimitToSelection { get; set; } = true;
-	private string FILL_MODE_SETTING => $"{GetType ().Name.ToLowerInvariant ()}-fill-mode";
-	private string FILL_TOLERANCE_SETTING => $"{GetType ().Name.ToLowerInvariant ()}-fill-tolerance";
 
 	protected override void OnBuildToolBar (Gtk.Box tb)
 	{
@@ -92,10 +90,10 @@ public abstract class FloodTool : BaseTool
 
 		RectangleD boundingBox;
 
-		if (IsContinguousMode)
-			CairoExtensions.FillStencilFromPoint (surface, stencilBuffer, pos, tol, out boundingBox, currentRegion, LimitToSelection);
-		else
+		if (IsGlobalMode || e.IsShiftPressed)
 			CairoExtensions.FillStencilByColor (surface, stencilBuffer, surface.GetColorBgra (pos), tol, out boundingBox, currentRegion, LimitToSelection);
+		else
+			CairoExtensions.FillStencilFromPoint (surface, stencilBuffer, pos, tol, out boundingBox, currentRegion, LimitToSelection);
 
 		OnFillRegionComputed (document, stencilBuffer);
 
@@ -112,9 +110,9 @@ public abstract class FloodTool : BaseTool
 		base.OnSaveSettings (settings);
 
 		if (mode_button is not null)
-			settings.PutSetting (FILL_MODE_SETTING, mode_button.SelectedIndex);
+			settings.PutSetting (SettingNames.FloodToolFillMode (this), mode_button.SelectedIndex);
 		if (tolerance_slider is not null)
-			settings.PutSetting (FILL_TOLERANCE_SETTING, (int) tolerance_slider.GetValue ());
+			settings.PutSetting (SettingNames.FloodToolFillTolerance (this), (int) tolerance_slider.GetValue ());
 	}
 
 	protected virtual void OnFillRegionComputed (Document document, IReadOnlyList<IReadOnlyList<PointI>> polygonSet) { }
@@ -122,18 +120,18 @@ public abstract class FloodTool : BaseTool
 
 	protected Label ModeLabel => mode_label ??= Label.New (string.Format (" {0}: ", Translations.GetString ("Flood Mode")));
 	protected Label ToleranceLabel => tolerance_label ??= Label.New (string.Format (" {0}: ", Translations.GetString ("Tolerance")));
-	protected Scale ToleranceSlider => tolerance_slider ??= GtkExtensions.CreateToolBarSlider (0, 100, 1, Settings.GetSetting (FILL_TOLERANCE_SETTING, 0));
+	protected Scale ToleranceSlider => tolerance_slider ??= GtkExtensions.CreateToolBarSlider (0, 100, 1, Settings.GetSetting (SettingNames.FloodToolFillTolerance (this), 0));
 	protected Separator Separator => mode_sep ??= GtkExtensions.CreateToolBarSeparator ();
 
 	protected ToolBarDropDownButton ModeDropDown {
 		get {
 			if (mode_button is null) {
-				mode_button = new ToolBarDropDownButton ();
+				mode_button = ToolBarDropDownButton.New ();
 
-				mode_button.AddItem (Translations.GetString ("Contiguous"), Pinta.Resources.Icons.ToolFreeformShape, true);
-				mode_button.AddItem (Translations.GetString ("Global"), Pinta.Resources.Icons.HelpWebsite, false);
+				mode_button.AddItem (Translations.GetString ("Contiguous"), Pinta.Resources.Icons.ToolFreeformShape, false);
+				mode_button.AddItem (Translations.GetString ("Global"), Pinta.Resources.Icons.HelpWebsite, true);
 
-				mode_button.SelectedIndex = Settings.GetSetting (FILL_MODE_SETTING, 0);
+				mode_button.SelectedIndex = Settings.GetSetting (SettingNames.FloodToolFillMode (this), 0);
 			}
 
 			return mode_button;

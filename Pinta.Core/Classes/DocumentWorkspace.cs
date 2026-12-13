@@ -1,21 +1,21 @@
 //
 // DocumentWorkspace.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -33,7 +33,6 @@ public sealed class DocumentWorkspace
 	private readonly Document document;
 
 	private readonly ActionManager actions;
-	private readonly ToolManager tools;
 
 	private enum ZoomType
 	{
@@ -44,15 +43,13 @@ public sealed class DocumentWorkspace
 
 	internal DocumentWorkspace (
 		ActionManager actions,
-		ToolManager tools,
 		Document document)
 	{
 		this.actions = actions;
-		this.tools = tools;
 
 		this.document = document;
 
-		History = new DocumentHistory (actions.Edit, document);
+		History = new DocumentHistory (document);
 	}
 
 	#region Public Events
@@ -61,7 +58,7 @@ public sealed class DocumentWorkspace
 	#endregion
 
 	#region Public Properties
-	public Gtk.DrawingArea Canvas { get; set; } = null!; // NRT - This is set soon after creation
+	public Gtk.Widget Canvas { get; set; } = null!; // NRT - This is set soon after creation
 	public Gtk.Widget CanvasWindow { get; set; } = null!; // NRT - This is set soon after creation
 
 	/// <summary>
@@ -104,14 +101,6 @@ public sealed class DocumentWorkspace
 	}
 
 	/// <summary>
-	/// Offset to center the image view in the canvas widget.
-	/// (When zoomed out, the widget will have a larger allocated size than the image view size).
-	/// </summary>
-	public PointD Offset => new (
-		(Canvas.GetAllocatedWidth () - view_size.Width) / 2,
-		(Canvas.GetAllocatedHeight () - view_size.Height) / 2);
-
-	/// <summary>
 	/// Scale factor for the zoomed image.
 	/// </summary>
 	public double Scale {
@@ -124,11 +113,6 @@ public sealed class DocumentWorkspace
 			ViewSize = GetNewViewSize (document.ImageSize, value);
 
 			Invalidate ();
-
-			if (tools.CurrentTool?.CursorChangesOnZoom == true) {
-				//The current tool's cursor changes when the zoom changes.
-				tools.CurrentTool.SetCursor (tools.CurrentTool.DefaultCursor);
-			}
 		}
 	}
 
@@ -163,15 +147,7 @@ public sealed class DocumentWorkspace
 	/// </param>
 	public void Invalidate (RectangleI canvasRect)
 	{
-		PointD canvasTopLeft = new PointD (canvasRect.Left, canvasRect.Top);
-		PointD canvasBtmRight = new PointD (canvasRect.Right + 1, canvasRect.Bottom + 1);
-
-		PointD winTopLeft = CanvasPointToView (canvasTopLeft);
-		PointD winBtmRight = CanvasPointToView (canvasBtmRight);
-
-		RectangleI winRect = CairoExtensions.PointsToRectangle (winTopLeft, winBtmRight).ToInt ();
-
-		OnCanvasInvalidated (new CanvasInvalidatedEventArgs (winRect));
+		OnCanvasInvalidated (new CanvasInvalidatedEventArgs (canvasRect));
 	}
 
 	/// <summary>
@@ -180,7 +156,14 @@ public sealed class DocumentWorkspace
 	/// </summary>
 	public void InvalidateWindowRect (RectangleI windowRect)
 	{
-		OnCanvasInvalidated (new CanvasInvalidatedEventArgs (windowRect));
+		PointD windowTopLeft = new (windowRect.Left, windowRect.Top);
+		PointD windowBtmRight = new (windowRect.Right + 1, windowRect.Bottom + 1);
+
+		PointD canvasTopLeft = ViewPointToCanvas (windowTopLeft);
+		PointD canvasBtmRight = ViewPointToCanvas (windowBtmRight);
+
+		RectangleI canvasRect = RectangleD.FromPoints (canvasTopLeft, canvasBtmRight).ToInt ();
+		OnCanvasInvalidated (new CanvasInvalidatedEventArgs (canvasRect));
 	}
 
 	/// <summary>
@@ -200,9 +183,7 @@ public sealed class DocumentWorkspace
 	/// Determines whether the rectangle lies (at least partially) outside the canvas area.
 	/// </summary>
 	public bool IsPartiallyOffscreen (RectangleI rect)
-	{
-		return rect.IsEmpty || rect.Left < 0 || rect.Top < 0;
-	}
+		=> rect.IsEmpty || rect.Left < 0 || rect.Top < 0;
 
 	public bool PointInCanvas (PointD point)
 	{
@@ -221,6 +202,7 @@ public sealed class DocumentWorkspace
 
 		var h_adjust = view.GetHadjustment ()!;
 		h_adjust.Value = Math.Clamp (point.X * Scale - h_adjust.PageSize / 2, h_adjust.Lower, h_adjust.Upper);
+
 		var v_adjust = view.GetVadjustment ()!;
 		v_adjust.Value = Math.Clamp (point.Y * Scale - v_adjust.PageSize / 2, v_adjust.Lower, v_adjust.Upper);
 	}
@@ -248,7 +230,7 @@ public sealed class DocumentWorkspace
 	public PointD ViewPointToCanvas (PointD viewPoint)
 	{
 		Fraction<int> sf = ScaleFactor.CreateClamped (document.ImageSize.Width, ViewSize.Width);
-		PointD pt = sf.ScalePoint (viewPoint - Offset);
+		PointD pt = sf.ScalePoint (viewPoint);
 		return new (pt.X, pt.Y);
 	}
 
@@ -258,20 +240,17 @@ public sealed class DocumentWorkspace
 	public PointD CanvasPointToView (PointD canvasPoint)
 	{
 		Fraction<int> sf = ScaleFactor.CreateClamped (document.ImageSize.Width, ViewSize.Width);
-		PointD pt = sf.UnscalePoint (canvasPoint);
-		return new (
-			X: pt.X + Offset.X,
-			Y: pt.Y + Offset.Y);
+		return sf.UnscalePoint (canvasPoint);
 	}
 
 	public void ZoomIn ()
 	{
-		ZoomAndRecenterView (ZoomType.ZoomIn, center_point: null); // Zoom in relative to the center of the viewport.
+		ZoomAroundCenter (ZoomType.ZoomIn);
 	}
 
 	public void ZoomOut ()
 	{
-		ZoomAndRecenterView (ZoomType.ZoomOut, center_point: null); // Zoom out relative to the center of the viewport.
+		ZoomAroundCenter (ZoomType.ZoomOut);
 	}
 
 	public void ZoomInAroundViewPoint (in PointD view_point)
@@ -296,7 +275,7 @@ public sealed class DocumentWorkspace
 
 	public void ZoomManually ()
 	{
-		ZoomAndRecenterView (ZoomType.ZoomManually, center_point: null);
+		ZoomAroundCenter (ZoomType.ZoomManually);
 	}
 
 	public void ZoomToCanvasRectangle (RectangleD rect)
@@ -329,14 +308,25 @@ public sealed class DocumentWorkspace
 	}
 
 	/// <summary>
+	/// Zoom in/out around the center of the screen.
+	/// </summary>
+	private void ZoomAroundCenter (ZoomType zoomType)
+	{
+		Gtk.Viewport view = (Gtk.Viewport) Canvas.Parent!;
+		PointD center = new (
+			view.Hadjustment!.Value + (view.Hadjustment.PageSize / 2.0),
+			view.Vadjustment!.Value + (view.Vadjustment.PageSize / 2.0));
+		ZoomAndRecenterView (zoomType, center);
+	}
+
+	/// <summary>
 	/// Zoom in/out around a specific point.
 	/// </summary>
 	/// <param name="center_point">Center point to zoom around, in view coordinates</param>
-	private void ZoomAndRecenterView (ZoomType zoomType, PointD? center_point)
+	private void ZoomAndRecenterView (ZoomType zoomType, PointD center_point)
 	{
 		if (zoomType == ZoomType.ZoomOut && (ViewSize.Width == 1 || ViewSize.Height == 1))
 			return; //Can't zoom in past a 1x1 px canvas
-
 
 		if (!ViewActions.TryParsePercent (actions.View.ZoomComboBox.ComboBox.GetActiveText ()!, out var zoom))
 			zoom = Scale * 100;
@@ -347,17 +337,10 @@ public sealed class DocumentWorkspace
 
 		Gtk.Viewport view = (Gtk.Viewport) Canvas.Parent!;
 
-		// If no point was specified, zoom relative to the center of the screen.
-		if (!center_point.HasValue) {
-			center_point = new PointD (
-				view.Hadjustment!.Value + (view.Hadjustment.PageSize / 2.0),
-				view.Vadjustment!.Value + (view.Vadjustment.PageSize / 2.0));
-		}
+		double scroll_offset_x = center_point.X - view.Hadjustment!.Value;
+		double scroll_offset_y = center_point.Y - view.Vadjustment!.Value;
 
-		double scroll_offset_x = center_point.Value.X - view.Hadjustment!.Value - Offset.X;
-		double scroll_offset_y = center_point.Value.Y - view.Vadjustment!.Value - Offset.Y;
-
-		PointD canvas_point = ViewPointToCanvas (center_point.Value);
+		PointD canvas_point = ViewPointToCanvas (center_point);
 
 		if (zoomType == ZoomType.ZoomIn || zoomType == ZoomType.ZoomOut) {
 
@@ -413,10 +396,11 @@ public sealed class DocumentWorkspace
 		// Note that the canvas widget might not have resized yet, so using Offset is important for taking
 		// the size difference into account.
 		PointD new_center_point = CanvasPointToView (canvas_point);
-		view.Hadjustment.Value = new_center_point.X - scroll_offset_x - Offset.X;
-		view.Vadjustment.Value = new_center_point.Y - scroll_offset_y - Offset.Y;
+		view.Hadjustment.Value = new_center_point.X - scroll_offset_x;
+		view.Vadjustment.Value = new_center_point.Y - scroll_offset_y;
 
 		actions.View.ResumeZoomUpdate ();
 	}
+
 	#endregion
 }

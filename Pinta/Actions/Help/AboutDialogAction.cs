@@ -1,21 +1,21 @@
-// 
+//
 // AboutDialogAction.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -62,7 +62,6 @@ internal sealed class AboutDialogAction : IActionHandler
 		using Adw.AboutWindow dialog = Adw.AboutWindow.New ();
 		dialog.TransientFor = chrome.MainWindow;
 		dialog.Title = Translations.GetString ("About Pinta");
-		dialog.IconName = Icons.AboutPinta;
 		dialog.ApplicationName = Translations.GetString ("Pinta");
 		dialog.ApplicationIcon = Icons.Pinta;
 		dialog.Version = application_version;
@@ -72,6 +71,8 @@ internal sealed class AboutDialogAction : IActionHandler
 		dialog.License = BuildLicenseText ();
 		dialog.Developers = authors;
 		dialog.TranslatorCredits = Translations.GetString ("translator-credits");
+		dialog.IssueUrl = "https://github.com/PintaProject/Pinta/issues";
+		dialog.SupportUrl = "https://github.com/PintaProject/Pinta/discussions";
 		await dialog.PresentAsync ();
 	}
 
@@ -79,7 +80,7 @@ internal sealed class AboutDialogAction : IActionHandler
 	{
 		string copyrightText = Translations.GetString ("Copyright");
 		string contributorsText = Translations.GetString ("by Pinta contributors");
-		return $"{copyrightText} (c) 2010-2025 {contributorsText}";
+		return $"{copyrightText} (c) 2010-2026 {contributorsText}";
 	}
 
 	private static string BuildLicenseText ()
@@ -106,19 +107,18 @@ internal sealed class AboutDialogAction : IActionHandler
 
 	// AddCreditSection() isn't wrapped correctly by GtkSharp, so current and old authors are merged for now.
 	private readonly string[] authors = [
+		"@badcel",
+		"@bplaat",
 		"Cameron White (@cameronwhite)",
-		"@evgeniy-harchenko",
-		"@f-i-l-i-p",
-		"@khoidauminh",
+		"Elvis Alistar (@ericksson)",
+		"James Carroll (@JGCarroll)",
 		"Lehonti Ramos (@Lehonti)",
-		"@logiclrd",
 		"@Matthieu-LAURENT39",
-		"@potatoes1286",
-		"@ptixed",
-		"@solarnomad7",
-		"@TheodorLasse",
-		"@yarikoptic",
-		"@zWolfrost",
+		"@PabloRufianJiminez",
+		"@pedropaulosuzuki",
+		"@spaghetti22",
+		"@stefan-dangl",
+		"@UrtsiSantsi",
 
 		// Old authors.
 		"A. Karon @akaro2424",
@@ -138,11 +138,11 @@ internal sealed class AboutDialogAction : IActionHandler
 		"Dan Dascalescu (@dandv)",
 		"David Nabraczky",
 		"Don McComb (@don-mccomb)",
-		"Elvis Alistar",
+		"Elvis Alistar (@ericksson)",
 		"Felix Schmutz",
 		"Greg Lowe",
 		"Hanh Pham",
-		"James Carroll (@MrCarroll)",
+		"James Carroll (@JGCarroll)",
 		"James Gifford",
 		"Jami Kettunen (@JamiKettunen)",
 		"Jared Kells (@jkells)",
@@ -179,16 +179,26 @@ internal sealed class AboutDialogAction : IActionHandler
 		"@aivel",
 		"@anadvu",
 		"@darkdragon-001",
+		"@evgeniy-harchenko",
+		"@f-i-l-i-p",
+		"@iangzh",
 		"@JanDeDinoMan",
 		"@jefetienne",
-		"@iangzh",
+		"@khoidauminh",
+		"@logiclrd",
 		"@nikita-yfh",
 		"@pikachuiscool2",
+		"@potatoes1286",
+		"@ptixed",
 		"@scx",
 		"@skkestrel",
+		"@solarnomad7",
 		"@supershadoe",
 		"@tdaffin",
+		"@TheodorLasse",
 		"@yaminb",
+		"@yarikoptic",
 		"@Zekiah-A",
+		"@zWolfrost",
 	];
 }

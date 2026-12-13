@@ -11,29 +11,28 @@
 //
 // MIT License: http://www.opensource.org/licenses/mit-license.php
 //
-// Permission is hereby granted, free of charge, to any person obtaining a copy 
-// of this software and associated documentation files (the "Software"), to deal 
-// in the Software without restriction, including without limitation the rights 
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell 
-// copies of the Software, and to permit persons to whom the Software is 
-// furnished to do so, subject to the following conditions: 
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
 //
-// The above copyright notice and this permission notice shall be included in 
-// all copies or substantial portions of the Software. 
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
 //
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR 
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, 
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE 
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER 
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, 
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN 
-// THE SOFTWARE. 
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
 
 using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -58,103 +57,104 @@ public sealed class DentsEffect : BaseEffect
 	public sealed override bool IsConfigurable
 		=> true;
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
-	private readonly IChromeService chrome;
 	private readonly ILivePreview live_preview;
 	private readonly IPaletteService palette;
-	private readonly IWorkspaceService workspace;
 	public DentsEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		live_preview = services.GetService<ILivePreview> ();
 		palette = services.GetService<IPaletteService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new DentsData ();
 	}
 
-	protected override void Render (ImageSurface src, ImageSurface dst, RectangleI roi)
+	private readonly record struct DentsSettings (
+		double EffectiveDetail,
+		double NormalizedRoughness,
+		double RefractionScale,
+		double ScaleR,
+		byte Seed,
+		double Theta);
+
+	private DentsSettings CreateSettings (Warp.Settings warpSettings, ImageSurface source)
 	{
-		Warp.Settings settings = Warp.CreateSettings (
+		DentsData data = Data;
+		double scaleR = 400.0 / warpSettings.defaultRadius / data.Scale;
+		double roughness = data.Roughness;
+		double detail = 1.0 + (roughness / 10.0);
+		double maxDetail = Math.Floor (Math.Log (scaleR) / Math.Log (0.5)); // We don't want the perlin noise frequency components exceeding the nyquist limit, so we will limit 'detail' appropriately
+		return new (
+			EffectiveDetail: (detail > maxDetail && maxDetail >= 1.0) ? maxDetail : detail,
+			NormalizedRoughness: roughness / 100.0,
+			RefractionScale: data.Refraction / 100.0 / scaleR,
+			ScaleR: scaleR,
+			Seed: Utility.ClampToByte (data.Seed.Value),
+			Theta: RadiansAngle.FullTurn * data.Tension / 10.0);
+	}
+
+	// Algorithm code ported from PDN
+
+	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
+	{
+		Warp.Settings warpSettings = Warp.CreateSettings (
 			Data,
 			live_preview.RenderBounds,
 			palette);
 
-		Span<ColorBgra> dst_data = dst.GetPixelData ();
-		ReadOnlySpan<ColorBgra> src_data = src.GetReadOnlyPixelData ();
-		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, src.GetSize ()))
-			dst_data[pixel.memoryOffset] = Warp.GetPixelColor (
-				settings,
+		DentsSettings dentsSettings = CreateSettings (warpSettings, source);
+
+		Span<ColorBgra> destinationData = destination.GetPixelData ();
+		ReadOnlySpan<ColorBgra> sourceData = source.GetReadOnlyPixelData ();
+		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, source.GetSize ()))
+			destinationData[pixel.memoryOffset] = Warp.GetPixelColor (
+				warpSettings,
 				InverseTransform,
-				src,
-				src_data[pixel.memoryOffset],
+				source,
+				sourceData[pixel.memoryOffset],
 				pixel);
-	}
 
-	// Algorithm code ported from PDN
-	public Warp.TransformData InverseTransform (
-		Warp.Settings settings,
-		Warp.TransformData data)
-	{
-		DentsData dentsData = Data;
-
-		double detail1 = dentsData.Roughness;
-		double detail2 = detail1;
-		double detail3 = 1.0 + (detail2 / 10.0);
-		double roughness = detail2;
-
-		double turbulence = dentsData.Tension;
-
-		byte seed = Utility.ClampToByte (dentsData.Seed.Value);
-
-		double scaleR = 400.0 / settings.defaultRadius / dentsData.Scale;
-		double refractionScale = dentsData.Refraction / 100.0 / scaleR;
-		double theta = RadiansAngle.MAX_RADIANS * turbulence / 10.0;
-		double effectiveRoughness = roughness / 100.0;
-
-		// We don't want the perlin noise frequency components exceeding the nyquist limit, so we will limit 'detail' appropriately
-		double maxDetail = Math.Floor (Math.Log (scaleR) / Math.Log (0.5));
-
-		double effectiveDetail = (detail3 > maxDetail && maxDetail >= 1.0) ? maxDetail : detail3;
-
-		PointD p = new (
-			X: data.X,
-			Y: data.Y);
-
-		PointD i = p.Scaled (scaleR);
-
-		RadiansAngle bumpAngle = new (theta * PerlinNoise.Compute (i, effectiveDetail, effectiveRoughness, seed));
-
-		return new (
-			X: p.X + (refractionScale * Math.Sin (-bumpAngle.Radians)),
-			Y: p.Y + (refractionScale * Math.Cos (bumpAngle.Radians)));
+		PointD InverseTransform (Warp.Settings settings, PointD data)
+		{
+			PointD scaled = data.Scaled (dentsSettings.ScaleR);
+			double noise = PerlinNoise.Compute (scaled, dentsSettings.EffectiveDetail, dentsSettings.NormalizedRoughness, dentsSettings.Seed);
+			RadiansAngle bumpAngle = new (dentsSettings.Theta * noise);
+			return new (
+				X: data.X + (dentsSettings.RefractionScale * Math.Sin (-bumpAngle.Radians)),
+				Y: data.Y + (dentsSettings.RefractionScale * Math.Cos (bumpAngle.Radians)));
+		}
 	}
 }
 
 public sealed class DentsData : EffectData, Warp.IEffectData
 {
-	[MinimumValue (1), MaximumValue (200)]
+	[Caption ("Scale")]
+	[MinimumValue (1), MaximumValue (200), IncrementValue (1)]
 	public double Scale { get; set; } = 25;
 
-	[MinimumValue (0), MaximumValue (200)]
+	[Caption ("Refraction")]
+	[MinimumValue (0), MaximumValue (200), IncrementValue (1)]
 	public double Refraction { get; set; } = 50;
 
-	[MinimumValue (0), MaximumValue (100)]
+	[Caption ("Roughness")]
+	[MinimumValue (0), MaximumValue (100), IncrementValue (1)]
 	public double Roughness { get; set; } = 10;
 
 	[Caption ("Turbulence")]
-	[MinimumValue (0), MaximumValue (100)]
+	[MinimumValue (0), MaximumValue (100), IncrementValue (1)]
 	public double Tension { get; set; } = 10;
 
+	[Caption ("Random Noise Seed")]
 	[MinimumValue (0), MaximumValue (255)]
 	public RandomSeed Seed { get; set; } = new (0);
 
-	[Caption ("Quality"), MinimumValue (1), MaximumValue (5)]
+	[Caption ("Quality")]
+	[MinimumValue (1), MaximumValue (5)]
 	public int Quality { get; set; } = 2;
 
 	[Caption ("Center Offset")]
 	public CenterOffset<double> CenterOffset { get; set; }
 
+	[Caption ("Edge Behavior")]
 	public EdgeBehavior EdgeBehavior { get; set; } = EdgeBehavior.Wrap;
 }

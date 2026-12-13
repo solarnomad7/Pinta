@@ -10,6 +10,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
@@ -32,22 +33,20 @@ public sealed class CurvesEffect : BaseEffect
 
 	public CurvesData Data => (CurvesData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-
-	public CurvesEffect (IServiceProvider services)
+	public CurvesEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-
 		EffectData = new CurvesData ();
 	}
 
-	public override async Task<bool> LaunchConfiguration ()
+	public override async Task<bool> LaunchConfiguration (ILivePreviewSession session)
 	{
-		// TODO: Delegate `EffectData` changes to event handlers or similar
-		using CurvesDialog dialog = new (chrome, Data) {
-			Title = Name,
-			IconName = Icon,
-		};
+		using CurvesDialog dialog = CurvesDialog.New (
+			session.ParentWindow,
+			Data,
+			_ => session.NotifyChanged ());
+
+		dialog.Title = Name;
+		dialog.IconName = Icon;
 
 		Gtk.ResponseType response = await dialog.RunAsync ();
 
@@ -95,10 +94,14 @@ public sealed class CurvesEffect : BaseEffect
 		int channels = transferCurves.Length;
 
 		for (int channel = 0; channel < channels; channel++) {
+
 			SortedList<int, int> channelControlPoints = Data.ControlPoints![channel]; // NRT - Code expects this to be not-null
+
 			IList<int> xa = channelControlPoints.Keys;
 			IList<int> ya = channelControlPoints.Values;
-			SplineInterpolator interpolator = new SplineInterpolator ();
+
+			SplineInterpolator<double> interpolator = new ();
+
 			int length = channelControlPoints.Count;
 
 			for (int i = 0; i < length; i++) {
@@ -117,20 +120,19 @@ public sealed class CurvesEffect : BaseEffect
 public sealed class CurvesData : EffectData
 {
 	public SortedList<int, int>[]? ControlPoints { get; set; }
-
 	public ColorTransferMode Mode { get; set; }
+
+	private SortedList<int, int>[]? CloneControlPoints ()
+	{
+		if (ControlPoints is null) return null;
+		return [.. ControlPoints.Select (list => new SortedList<int, int> (list))];
+	}
 
 	public override CurvesData Clone ()
 	{
-		//			Not sure if we have to copy contents of ControlPoints
-		//			var controlPoints = new SortedList<int, int> [ControlPoints.Length];
-		//			
-		//			for (int i = 0; i < ControlPoints.Length; i++)
-		//				controlPoints[i] = new SortedList<int, int> (ControlPoints[i]);
-
 		return new () {
 			Mode = Mode,
-			ControlPoints = ControlPoints
+			ControlPoints = CloneControlPoints (), // Dialog modifies them
 		};
 	}
 }

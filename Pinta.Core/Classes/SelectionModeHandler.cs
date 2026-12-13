@@ -1,21 +1,21 @@
-// 
+//
 // SelectionModeHandler.cs
-//  
+//
 // Author:
 //       Andrew Davis <andrew.3.1415@gmail.com>
-// 
+//
 // Copyright (c) 2013 Andrew Davis, GSoC 2013
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -36,8 +36,6 @@ public sealed class SelectionModeHandler
 
 	private CombineMode selected_mode;
 	private readonly IReadOnlyDictionary<string, CombineMode> combine_modes;
-
-	private const string COMBINE_MODE_SETTING = "selection-combine-mode";
 
 	public SelectionModeHandler (SystemManager system)
 	{
@@ -60,7 +58,7 @@ public sealed class SelectionModeHandler
 		tb.Append (selection_label);
 
 		if (selection_combo_box == null) {
-			selection_combo_box = new ToolBarComboBox (170, 0, false);
+			selection_combo_box = ToolBarComboBox.New (170, 0, false);
 
 			selection_combo_box.ComboBox.OnChanged += (o, e) => {
 				selected_mode = combine_modes[selection_combo_box.ComboBox.GetActiveText ()!];
@@ -69,7 +67,7 @@ public sealed class SelectionModeHandler
 			foreach (var mode in combine_modes)
 				selection_combo_box.ComboBox.AppendText (mode.Key);
 
-			selection_combo_box.ComboBox.Active = settings.GetSetting (COMBINE_MODE_SETTING, 0);
+			selection_combo_box.ComboBox.Active = settings.GetSetting (SettingNames.SELECTION_COMBINE_MODE, 0);
 		}
 
 		tb.Append (selection_combo_box);
@@ -119,7 +117,7 @@ public sealed class SelectionModeHandler
 
 	private static void PerformSelectionWithMode (Document doc, CombineMode mode, List<List<IntPoint>> polygons)
 	{
-		var resultingPolygons = new List<List<IntPoint>> ();
+		List<List<IntPoint>> resultingPolygons = new ();
 
 		//Specify the Clipper Subject (the previous Polygons) and the Clipper Clip (the new Polygons).
 		//Note: for Union, ignore the Clipper Library instructions - the new polygon(s) should be Clips, not Subjects!
@@ -168,7 +166,7 @@ public sealed class SelectionModeHandler
 	public void OnSaveSettings (ISettingsService settings)
 	{
 		if (selection_combo_box is not null)
-			settings.PutSetting (COMBINE_MODE_SETTING, selection_combo_box.ComboBox.Active);
+			settings.PutSetting (SettingNames.SELECTION_COMBINE_MODE, selection_combo_box.ComboBox.Active);
 	}
 }
 

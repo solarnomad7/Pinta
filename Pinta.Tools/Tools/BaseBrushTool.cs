@@ -40,13 +40,15 @@ public abstract class BaseBrushTool : BaseTool
 	protected bool surface_modified;
 	protected MouseButton mouse_button;
 
-	private string BRUSH_WIDTH_SETTING => $"{GetType ().Name.ToLowerInvariant ()}-brush-width";
-
 	protected BaseBrushTool (IServiceProvider services) : base (services)
 	{
 		Palette = services.GetService<IPaletteService> ();
 
-		BrushWidthSpinButton.TooltipText = Translations.GetString ("Change brush width. Shortcut keys: [ ]");
+		BrushWidthSpinButton.TooltipText = Translations.GetString ("Change brush width.") + "\n"
+			+ "\n" + Translations.GetString ("Shortcut keys:")
+			+ "\n" + Translations.GetString ("Press {0} to decrease brush width", "\"[\"")
+			+ "\n" + Translations.GetString ("Press {0} to increase brush width", "\"]\"");
+		BrushWidthSpinButton.OnValueChanged += (_, _) => OnBrushWidthChanged ();
 	}
 
 	protected override bool ShowAntialiasingButton => true;
@@ -65,9 +67,6 @@ public abstract class BaseBrushTool : BaseTool
 
 		tb.Append (BrushWidthLabel);
 		tb.Append (BrushWidthSpinButton);
-
-		// Change the cursor when the BrushWidth is changed.
-		BrushWidthSpinButton.OnValueChanged += (sender, e) => SetCursor (DefaultCursor);
 	}
 
 	protected override void OnMouseDown (Document document, ToolMouseEventArgs e)
@@ -113,12 +112,19 @@ public abstract class BaseBrushTool : BaseTool
 		base.OnSaveSettings (settings);
 
 		if (brush_width is not null)
-			settings.PutSetting (BRUSH_WIDTH_SETTING, brush_width.GetValueAsInt ());
+			settings.PutSetting (SettingNames.BrushWidth (this), brush_width.GetValueAsInt ());
 	}
+
+	protected virtual void OnBrushWidthChanged ()
+	{
+		// Change the cursor when the BrushWidth is changed.
+		SetCursor (DefaultCursor);
+	}
+
 
 	private SpinButton? brush_width;
 	private Label? brush_width_label;
 
-	protected SpinButton BrushWidthSpinButton => brush_width ??= GtkExtensions.CreateToolBarSpinButton (1, 1e5, 1, Settings.GetSetting (BRUSH_WIDTH_SETTING, DEFAULT_BRUSH_WIDTH));
+	protected SpinButton BrushWidthSpinButton => brush_width ??= GtkExtensions.CreateToolBarSpinButton (1, 1e5, 1, Settings.GetSetting (SettingNames.BrushWidth (this), DEFAULT_BRUSH_WIDTH));
 	protected Label BrushWidthLabel => brush_width_label ??= Label.New (string.Format (" {0}: ", Translations.GetString ("Brush width")));
 }

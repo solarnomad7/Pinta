@@ -32,7 +32,8 @@ namespace Pinta.Core;
 
 public interface ISystemService
 {
-	int RenderThreads { get; set; }
+	int RenderThreads { get; }
+	OS OperatingSystem { get; }
 }
 
 public sealed class SystemManager : ISystemService
@@ -81,14 +82,18 @@ public sealed class SystemManager : ISystemService
 	{
 		string app_dir = SystemManager.GetExecutableDirectory ();
 
-		// If Pinta is located at $prefix/lib/pinta, we want to use $prefix/share.
+		// If Pinta is located at $prefix/{lib,lib64,share}/pinta,
+		// we want to use $prefix/share.
 		if (GetOperatingSystem () == OS.X11) {
-			var lib_dir = Directory.GetParent (app_dir);
-			if (lib_dir?.Name == "lib") {
-				var prefix = lib_dir.Parent;
+			var parent_dir = Directory.GetParent (app_dir);
+			if (parent_dir?.Name == "lib" || parent_dir?.Name == "lib64") {
+				var prefix = parent_dir.Parent;
 				if (prefix is not null)
 					return Path.Combine (prefix.FullName, "share");
 			}
+
+			if (parent_dir?.Name == "share")
+				return parent_dir.FullName;
 		}
 
 		// If Pinta is in Pinta.app/Contents/MacOS, we want Pinta.app/Contents/Resources/share.
@@ -97,7 +102,17 @@ public sealed class SystemManager : ISystemService
 			return Path.Combine (contents_dir!.FullName, "Resources", "share");
 		}
 
+		// On Windows, the installed executable is under Pinta/bin and data is under Pinta/share.
+		if (GetOperatingSystem () == OS.Windows) {
+			string parentDir = Path.Combine (app_dir, "..");
+			// For development builds, we have a path like Pinta/build/bin
+			bool develMode = Path.Exists (Path.Combine (parentDir, "..", "Pinta.sln"));
+			if (!develMode)
+				return Path.Combine (parentDir, "share");
+		}
+
 		// Otherwise, translations etc are contained under the executable's folder.
+		// (e.g. for local development builds)
 		return app_dir;
 	}
 

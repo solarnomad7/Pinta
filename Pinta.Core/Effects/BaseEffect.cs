@@ -25,9 +25,9 @@
 // THE SOFTWARE.
 
 using System;
+using System.ComponentModel;
 using System.Threading.Tasks;
 using Cairo;
-using Mono.Addins;
 using Mono.Addins.Localization;
 
 namespace Pinta.Core;
@@ -80,36 +80,16 @@ public abstract class BaseEffect
 	/// </summary>
 	public EffectData? EffectData { get; protected set; }
 
-	/// <summary>
-	/// Launches the configuration dialog for this effect/adjustment.
-	/// If IsConfigurable is true, the ConfigDialogResponse event will be invoked when the user accepts or cancels the dialog.
-	/// </summary>
-	/// <returns>Whether the user's response was positive or negative</returns>
-	public virtual Task<bool> LaunchConfiguration ()
+	/// <summary>Launches the configuration dialog for this effect/adjustment.</summary>
+	/// <returns>Whether the user accepted the configuration</returns>
+	public virtual Task<bool> LaunchConfiguration (ILivePreviewSession session)
 	{
-		if (IsConfigurable)
-			throw new NotImplementedException ($"{GetType ()} is marked as configurable, but has not implemented LaunchConfiguration");
-
+		if (IsConfigurable) return session.LaunchSimpleEffectDialog ();
 		return Task.FromResult (true); // Placeholder
 	}
 
-	/// <summary>
-	/// Launches the standard configuration dialog for this effect.
-	/// </summary>
-	/// <param name="localizer">
-	/// The localizer for the effect add-in. This is used to fetch translations for the
-	/// strings in the dialog.
-	/// </param>
-	protected Task<bool> LaunchSimpleEffectDialog (AddinLocalizer localizer)
-	{
-		return PintaCore.Chrome.LaunchSimpleEffectDialog (
-			PintaCore.Chrome.MainWindow,
-			this,
-			new AddinLocalizerWrapper (localizer),
-			PintaCore.Workspace);
-	}
-
 	#region Overridable Render Methods
+
 	/// <summary>
 	/// Performs the actual work of rendering an effect. Do not call base.Render ().
 	/// </summary>
@@ -135,10 +115,10 @@ public abstract class BaseEffect
 		int src_width = src.Width;
 		int dst_width = dst.Width;
 
-		for (int y = roi.Y; y <= roi.Bottom; ++y) {
-			Render (src_data.Slice (y * src_width + roi.X, roi.Width),
+		for (int y = roi.Y; y <= roi.Bottom; ++y)
+			Render (
+				src_data.Slice (y * src_width + roi.X, roi.Width),
 				dst_data.Slice (y * dst_width + roi.X, roi.Width));
-		}
 	}
 
 	/// <summary>
@@ -162,6 +142,7 @@ public abstract class BaseEffect
 	{
 		return color;
 	}
+
 	#endregion
 
 	// Effects that have any configuration state which is changed
@@ -175,13 +156,32 @@ public abstract class BaseEffect
 	/// <returns>An identical copy of this effect.</returns>
 	public virtual BaseEffect Clone ()
 	{
-		var effect = (BaseEffect) MemberwiseClone ();
+		BaseEffect effect = (BaseEffect) MemberwiseClone ();
 
 		if (effect.EffectData != null)
 			effect.EffectData = EffectData?.Clone ();
 
 		return effect;
 	}
+}
+
+/// <summary>
+/// Base class for configurable effects whose dialog is the standard <c>SimpleEffectDialog<c/>
+/// built from their <see cref="EffectData"/>
+/// </summary>
+public abstract class ConfigurableEffect : BaseEffect
+{
+	private readonly IAddinLocalizer? localizer;
+
+	protected ConfigurableEffect (IAddinLocalizer? localizer = null)
+	{
+		this.localizer = localizer;
+	}
+
+	public sealed override bool IsConfigurable => true;
+
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog (localizer);
 }
 
 /// <summary>
@@ -199,34 +199,7 @@ public abstract class EffectData : ObservableObject
 		=> (EffectData) MemberwiseClone ();
 
 	/// <summary>
-	/// Fires the PropertyChanged event for this ObservableObject.
-	/// </summary>
-	/// <param name="propertyName">The name of the property that changed.</param>
-	public new void FirePropertyChanged (string? propertyName)
-	{
-		base.FirePropertyChanged (propertyName);
-	}
-
-	/// <summary>
 	/// Returns true if the current values of this EffectData do not modify the image. Returns false if current values modify the image.
 	/// </summary>
 	public virtual bool IsDefault => false;
 }
-
-/// <summary>
-/// Wrapper around the AddinLocalizer of an add-in.
-/// </summary>
-internal sealed class AddinLocalizerWrapper : IAddinLocalizer
-{
-	private readonly AddinLocalizer localizer;
-
-	public AddinLocalizerWrapper (AddinLocalizer localizer)
-	{
-		this.localizer = localizer;
-	}
-
-	public string GetString (string msgid)
-	{
-		return localizer.GetString (msgid);
-	}
-};

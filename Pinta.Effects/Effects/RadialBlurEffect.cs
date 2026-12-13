@@ -11,13 +11,12 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class RadialBlurEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsBlursRadialBlur;
+	public override string Icon => Resources.Icons.EffectsBlursRadialBlur;
 
 	public sealed override bool IsTileable => true;
 
@@ -29,17 +28,13 @@ public sealed class RadialBlurEffect : BaseEffect
 
 	public RadialBlurData Data => (RadialBlurData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-	public RadialBlurEffect (IServiceProvider services)
+	public RadialBlurEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new RadialBlurData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	// Algorithm Code Ported From PDN
 
@@ -103,11 +98,8 @@ public sealed class RadialBlurEffect : BaseEffect
 			X: (pixel.coordinates.X << 16) - settings.fcx,
 			Y: (pixel.coordinates.Y << 16) - settings.fcy);
 
-		int sr = sourcePixel.R;
-		int sg = sourcePixel.G;
-		int sb = sourcePixel.B;
-		int sa = sourcePixel.A;
-		int sc = 1;
+		ColorBgra.Blender blender = new ();
+		blender += sourcePixel;
 
 		PointI o1 = f;
 		PointI o2 = f;
@@ -121,43 +113,18 @@ public sealed class RadialBlurEffect : BaseEffect
 				X: o1.X + settings.fcx + 32768 >> 16,
 				Y: o1.Y + settings.fcy + 32768 >> 16);
 
-			if (p1.X > 0 && p1.Y > 0 && p1.X < settings.canvasSize.Width && p1.Y < settings.canvasSize.Height) {
-
-				ColorBgra sample = sourceData[p1.Y * settings.canvasSize.Width + p1.X];
-
-				sr += sample.R;
-				sg += sample.G;
-				sb += sample.B;
-				sa += sample.A;
-
-				++sc;
-			}
+			if (p1.X > 0 && p1.Y > 0 && p1.X < settings.canvasSize.Width && p1.Y < settings.canvasSize.Height)
+				blender += sourceData[p1.Y * settings.canvasSize.Width + p1.X];
 
 			PointI p2 = new (
 				X: o2.X + settings.fcx + 32768 >> 16,
 				Y: o2.Y + settings.fcy + 32768 >> 16);
 
-			if (p2.X > 0 && p2.Y > 0 && p2.X < settings.canvasSize.Width && p2.Y < settings.canvasSize.Height) {
-
-				ColorBgra sample = sourceData[p2.Y * settings.canvasSize.Width + p2.X];
-
-				sr += sample.R;
-				sg += sample.G;
-				sb += sample.B;
-				sa += sample.A;
-
-				++sc;
-			}
+			if (p2.X > 0 && p2.Y > 0 && p2.X < settings.canvasSize.Width && p2.Y < settings.canvasSize.Height)
+				blender += sourceData[p2.Y * settings.canvasSize.Width + p2.X];
 		}
 
-		return
-			(sa > 0)
-			? ColorBgra.FromBgra (
-				b: Utility.ClampToByte (sb / sc),
-				g: Utility.ClampToByte (sg / sc),
-				r: Utility.ClampToByte (sr / sc),
-				a: Utility.ClampToByte (sa / sc))
-			: ColorBgra.FromUInt32 (0);
+		return blender.Blend ();
 	}
 
 	public sealed class RadialBlurData : EffectData
@@ -168,8 +135,9 @@ public sealed class RadialBlurEffect : BaseEffect
 		[Caption ("Offset")]
 		public CenterOffset<double> Offset { get; set; } = new (0, 0);
 
-		[Caption ("Quality"), MinimumValue (1), MaximumValue (5)]
+		[Caption ("Quality")]
 		[Hint ("Use low quality for previews, small images, and small angles.  Use high quality for final quality, large images, and large angles.")]
+		[MinimumValue (1), MaximumValue (5)]
 		public int Quality { get; set; } = 2;
 
 		[Skip]

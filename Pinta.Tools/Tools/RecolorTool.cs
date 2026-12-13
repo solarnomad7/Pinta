@@ -1,21 +1,21 @@
-// 
+//
 // RecolorTool.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -46,8 +46,6 @@ public class RecolorTool : BaseBrushTool
 
 	private PointI? last_point = null;
 	private BitMask? stencil;
-
-	private const string TOLERANCE_SETTING = "recolor-tolerance";
 
 	public RecolorTool (IServiceProvider services) : base (services)
 	{
@@ -114,7 +112,8 @@ public class RecolorTool : BaseBrushTool
 		var surf = document.Layers.CurrentUserLayer.Surface;
 		var tmp_layer = document.Layers.ToolLayer.Surface;
 
-		var roi = CairoExtensions.GetRectangleFromPoints (last_point.Value, new PointI (x, y), BrushWidth + 2);
+		int roiPadding = BrushWidth + 2;
+		RectangleI roi = RectangleI.FromPoints (last_point.Value, new PointI (x, y)).Inflated (roiPadding, roiPadding);
 
 		roi = workspace.ClampToImageSize (roi);
 		var myTolerance = (int) (Tolerance * 256);
@@ -167,7 +166,7 @@ public class RecolorTool : BaseBrushTool
 		base.OnSaveSettings (settings);
 
 		if (tolerance_slider is not null)
-			settings.PutSetting (TOLERANCE_SETTING, (int) tolerance_slider.GetValue ());
+			settings.PutSetting (SettingNames.RECOLOR_TOLERANCE, (int) tolerance_slider.GetValue ());
 	}
 
 	#region Private PDN Methods
@@ -195,6 +194,6 @@ public class RecolorTool : BaseBrushTool
 	private Separator? separator;
 
 	private Label ToleranceLabel => tolerance_label ??= Label.New (string.Format ("  {0}: ", Translations.GetString ("Tolerance")));
-	private Scale ToleranceSlider => tolerance_slider ??= GtkExtensions.CreateToolBarSlider (0, 100, 1, Settings.GetSetting (TOLERANCE_SETTING, 50));
+	private Scale ToleranceSlider => tolerance_slider ??= GtkExtensions.CreateToolBarSlider (0, 100, 1, Settings.GetSetting (SettingNames.RECOLOR_TOLERANCE, 50));
 	private Separator Separator => separator ??= GtkExtensions.CreateToolBarSeparator ();
 }

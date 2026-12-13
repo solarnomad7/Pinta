@@ -1,21 +1,21 @@
 //
 // ToolBarComboBox.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -24,45 +24,73 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+using System;
 using System.Collections.Generic;
-using System.Linq;
-using Gtk;
 
 namespace Pinta.Core;
 
-public sealed class ToolBarComboBox : Box
+[GObject.Subclass<Gtk.Box>]
+public sealed partial class ToolBarComboBox
 {
-	public ComboBoxText ComboBox { get; }
+	public Gtk.ComboBoxText ComboBox { get; private set; } = null!; // NRT - set in factory method
 
-	public ToolBarComboBox (int width, int activeIndex, bool allowEntry)
-		: this (width, activeIndex, allowEntry, Enumerable.Empty<string> ())
-	{ }
+	public static ToolBarComboBox New (int width, int activeIndex, bool allowEntry)
+		=> New (width, activeIndex, allowEntry, []);
 
-	public ToolBarComboBox (int width, int activeIndex, bool allowEntry, params string[] contents)
-		: this (width, activeIndex, allowEntry, (IEnumerable<string>) contents)
-	{ }
+	public static ToolBarComboBox New (int width, int activeIndex, bool allowEntry, params string[] contents)
+		=> New (width, activeIndex, allowEntry, (IEnumerable<string>) contents);
 
-	public ToolBarComboBox (int width, int activeIndex, bool allowEntry, IEnumerable<string> contents)
+	public static ToolBarComboBox New (int width, int activeIndex, bool allowEntry, IEnumerable<string> contents)
 	{
-		SetOrientation (Orientation.Horizontal);
-		Spacing = 0;
-		Hexpand = false;
+		Gtk.ComboBoxText comboBox =
+			allowEntry
+			? Gtk.ComboBoxText.NewWithEntry ()
+			: Gtk.ComboBoxText.New ();
 
-		if (allowEntry)
-			ComboBox = ComboBoxText.NewWithEntry ();
-		else {
-			ComboBox = new ComboBoxText ();
-			CanFocus = false;
-		}
+		comboBox.CanFocus = allowEntry;
 
 		foreach (string entry in contents)
-			ComboBox.AppendText (entry);
+			comboBox.AppendText (entry);
 
-		ComboBox.WidthRequest = width;
+		comboBox.WidthRequest = width;
 
 		if (activeIndex >= 0)
-			ComboBox.Active = activeIndex;
+			comboBox.Active = activeIndex;
 
-		Append (ComboBox);
+		comboBox.OnChanged += OnComboBoxChanged;
+
+		ToolBarComboBox widget = NewWithProperties ([]);
+		widget.Append (comboBox);
+		widget.ComboBox = comboBox;
+		return widget;
+	}
+
+	partial void Initialize ()
+	{
+		Hexpand = false;
+		SetOrientation (Gtk.Orientation.Horizontal);
+		Spacing = 0;
+
+		// The combobox is inserted by the factory methods.
+		// TODO - replace deprecated Gtk.ComboBox with a wrapper around Gtk.Dropdown,
+		// and create a separate class for editable dropdowns.
+	}
+
+	private static void OnComboBoxChanged (Gtk.ComboBox comboBox, EventArgs __)
+	{
+		// Return focus to the canvas after selecting a combobox item, which normally focuses the entry widget.
+		// We don't want this if the user is actually typing in the entry, of course.
+
+		if (!comboBox.HasEntry)
+			return;
+
+		if (!comboBox.GetEntry ().IsEditingText ()) {
+			GLib.Functions.IdleAdd (0, () => {
+				if (PintaCore.Workspace.HasOpenDocuments)
+					PintaCore.Workspace.ActiveWorkspace.GrabFocusToCanvas ();
+
+				return false;
+			});
+		}
 	}
 }

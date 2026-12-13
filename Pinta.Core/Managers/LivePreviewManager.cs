@@ -29,9 +29,9 @@
 #endif
 
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Threading;
+using System.Threading.Tasks;
+using Cairo;
+using Mono.Addins.Localization;
 using Debug = System.Diagnostics.Debug;
 
 namespace Pinta.Core;
@@ -39,6 +39,8 @@ namespace Pinta.Core;
 public interface ILivePreview
 {
 	RectangleI RenderBounds { get; }
+	bool IsEnabled { get; }
+	ImageSurface LivePreviewSurface { get; }
 }
 
 public sealed class LivePreviewManager : ILivePreview
@@ -47,6 +49,7 @@ public sealed class LivePreviewManager : ILivePreview
 	private readonly ToolManager tools;
 	private readonly SystemManager system;
 	private readonly ChromeManager chrome;
+
 	internal LivePreviewManager (
 		WorkspaceManager workspaceManager,
 		ToolManager toolManager,
@@ -61,7 +64,7 @@ public sealed class LivePreviewManager : ILivePreview
 		chrome = chromeManager;
 	}
 
-	public Cairo.ImageSurface LivePreviewSurface { get; private set; } = null!;
+	public ImageSurface LivePreviewSurface { get; private set; } = null!;
 	public RectangleI RenderBounds { get; private set; }
 	public bool IsEnabled { get; private set; }
 
@@ -70,238 +73,172 @@ public sealed class LivePreviewManager : ILivePreview
 		if (IsEnabled)
 			throw new InvalidOperationException ("LivePreviewManager.Start() called while live preview is already enabled.");
 
-		string effectName = effect.Name;
-
-		// Create live preview surface.
-		// Start rendering.
-		// Listen for changes to effectConfiguration object, and restart render if needed.
+		tools.Commit ();
 
 		Document doc = workspace.ActiveDocument;
+		DocumentSelection selection = doc.Selection;
 
 		IsEnabled = true;
-		bool apply_live_preview_flag = false;
-		bool cancel_live_preview_flag = false;
-
-		Layer layer = doc.Layers.CurrentUserLayer;
 
 		//TODO Use the current tool layer instead.
 		LivePreviewSurface = CairoExtensions.CreateImageSurface (
-			Cairo.Format.Argb32,
+			Format.Argb32,
 			workspace.ImageSize.Width,
 			workspace.ImageSize.Height);
 
-		// Handle selection path.
-		tools.Commit ();
-
-		DocumentSelection selection = doc.Selection;
-
-		Cairo.Path? selectionPath = selection.Visible ? selection.SelectionPath : null;
-		RenderBounds = (selectionPath != null) ? selectionPath.GetBounds () : LivePreviewSurface.GetBounds ();
+		RenderBounds = selection.Visible ? selection.GetBounds ().ToInt () : LivePreviewSurface.GetBounds ();
 		RenderBounds = workspace.ClampToImageSize (RenderBounds);
 
-		SimpleHistoryItem historyItem = new (effect.Icon, effect.Name);
-		historyItem.TakeSnapshotOfLayer (doc.Layers.CurrentUserLayerIndex);
-
-		// Paint the pre-effect layer surface into into the working surface.
-		using Cairo.Context ctx = new (LivePreviewSurface);
-		layer.Draw (ctx, layer.Surface, 1);
+		const uint UPDATE_MILLISECONDS = 100;
 
 		AsyncEffectRenderer.Settings settings = new (
 			threadCount: system.RenderThreads,
 			renderBounds: RenderBounds,
-			effectIsTileable: effect.IsTileable,
-			updateMilliseconds: 100,
-			threadPriority: ThreadPriority.BelowNormal);
+			effectIsTileable: effect.IsTileable);
 
-		Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + "Start Live preview.");
+		Layer layer = doc.Layers.CurrentUserLayer;
 
-		int handlersInQueue = 0;
-		AsyncEffectRenderer renderer = new (settings);
-		renderer.Updated += OnUpdate;
-		renderer.Completed += OnCompletion;
+		string effectName = effect.Name;
 
-		if (effect.EffectData != null)
-			effect.EffectData.PropertyChanged += EffectData_PropertyChanged;
+		SimpleHistoryItem historyItem = new (effect.Icon, effect.Name);
+		historyItem.TakeSnapshotOfLayer (doc.Layers.CurrentUserLayerIndex);
 
-		renderer.Start (effect, layer.Surface, LivePreviewSurface);
+		RenderSession session = new (
+			chrome,
+			workspace,
+			effect,
+			() => AsyncEffectRenderer.Start (
+				settings,
+				effect,
+				layer.Surface,
+				LivePreviewSurface
+			)
+		);
 
-		if (effect.IsConfigurable) {
 
-			bool response = await effect.LaunchConfiguration ();
+		IProgressDialog dialog = chrome.ProgressDialog;
+		dialog.Title = Translations.GetString ("Rendering Effect");
+		dialog.Text = effect.Name;
+		dialog.Progress = 0;
+		dialog.Canceled += HandleProgressDialogCancel;
+
+		bool renderAlive = true;
+		bool userCanceled = false;
+
+		try {
+			// Paint the pre-effect layer surface into into the working surface.
+			using Context ctx = new (LivePreviewSurface);
+			layer.Draw (ctx, layer.Surface, 1);
+
+			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + "Start Live preview.");
+
+			session.Start ();
+
+			using GLibTimer _ = GLib.Functions.TimeoutAdd (
+				0,
+				UPDATE_MILLISECONDS,
+				() => {
+					if (!renderAlive) return false;
+					PollForUpdate (session.CurrentRender);
+					return true; // Keep ticking as long as the effect is active.
+				}
+			);
+
+			bool userConfirmed = !effect.IsConfigurable || await effect.LaunchConfiguration (session);
+
 			chrome.MainWindowBusy = true;
-			if (response)
-				Apply ();
-			else
-				Cancel ();
 
-		} else {
-			chrome.MainWindowBusy = true;
-			Apply ();
+			if (!userConfirmed) {
+				Debug.WriteLine ("User decided not to proceed with the render");
+				await session.StopAsync ();
+				return;
+			}
+
+			// The user confirmed, so show progress dialog
+			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + "LivePreviewManager.Apply()");
+
+			dialog.Show ();
+
+			CompletionInfo result = await session.WaitForCompletionAsync ();
+
+			// Final poll after the renderer finishes to ensure the last-rendered tiles are displayed.
+			PollForUpdate (session.CurrentRender);
+
+			foreach (var ex in result.Errors)
+				Debug.WriteLine ("AsyncEffectRenderer Error while rendering effect: " + effectName + " exception: " + ex.Message + "\n" + ex.StackTrace);
+
+			if (userCanceled) {
+				Debug.WriteLine ("*User* decided to cancel the render");
+				return;
+			}
+
+			Debug.WriteLine ("Render completed without the user canceling");
+
+			using Context context = new (layer.Surface);
+
+			context.Save ();
+			workspace.ActiveDocument.Selection.Clip (context);
+
+			layer.DrawWithOperator (context, LivePreviewSurface, Operator.Source);
+			context.Restore ();
+
+			workspace.ActiveDocument.History.PushNewItem (historyItem);
+
+		} finally {
+
+			IsEnabled = false;
+			LivePreviewSurface = null!;
+			workspace.Invalidate ();
+
+			chrome.MainWindowBusy = false;
+
+			dialog.Canceled -= HandleProgressDialogCancel;
+
+			dialog.Hide ();
+
+			renderAlive = false;
 		}
 
 		// === Methods ===
 
-		// Method asks render task to complete, and then returns immediately. The cancel
-		// is not actually complete until the LivePreviewRenderCompleted event is fired.
-		void Cancel ()
-		{
-			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + " LivePreviewManager.Cancel()");
-
-			cancel_live_preview_flag = true;
-
-			renderer.Finish (cancel: true);
-
-			// Show a busy cursor, and make the main window insensitive,
-			// until the cancel has completed.
-			chrome.MainWindowBusy = true;
-
-			if (!renderer.IsRendering)
-				HandleCancel ();
-		}
-
-		// Called from asynchronously from Renderer.OnCompletion ()
-		void HandleCancel ()
-		{
-			Debug.WriteLine ("LivePreviewManager.HandleCancel()");
-
-			IsEnabled = false;
-
-			LivePreviewSurface = null!;
-
-			workspace.Invalidate ();
-
-			CleanUp ();
-		}
-
-		void Apply ()
-		{
-			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + "LivePreviewManager.Apply()");
-
-			apply_live_preview_flag = true;
-
-			if (!renderer.IsRendering) {
-				HandleApply ();
-			} else {
-				IProgressDialog dialog = chrome.ProgressDialog;
-				dialog.Title = Translations.GetString ("Rendering Effect");
-				dialog.Text = effect.Name;
-				dialog.Progress = renderer.Progress;
-				dialog.Canceled += HandleProgressDialogCancel;
-				dialog.Show ();
-			}
-		}
-
 		void HandleProgressDialogCancel (object? o, EventArgs e)
 		{
-			Cancel ();
+			userCanceled = true;
+			session.Cancel ();
 		}
 
-		// Called from asynchronously from Renderer.OnCompletion ()
-		void HandleApply ()
+		// This method now polls the renderer for its state instead of being a passive event handler.
+		void PollForUpdate (RenderHandle renderTask)
 		{
-			Debug.WriteLine ("LivePreviewManager.HandleApply()");
+			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + " Polling for update.");
 
-			using Cairo.Context ctx = new (layer.Surface);
-			ctx.Save ();
-			workspace.ActiveDocument.Selection.Clip (ctx);
+			chrome.ProgressDialog.Progress = renderTask.Progress;
 
-			layer.DrawWithOperator (ctx, LivePreviewSurface, Cairo.Operator.Source);
-			ctx.Restore ();
-
-			workspace.ActiveDocument.History.PushNewItem (historyItem);
-
-			IsEnabled = false;
-
-			workspace.Invalidate (); //TODO keep track of dirty bounds.
-			CleanUp ();
-		}
-
-		// Clean up resources when live preview is disabled.
-		void CleanUp ()
-		{
-			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + " LivePreviewManager.CleanUp()");
-
-			IsEnabled = false;
-
-			if (effect.EffectData != null)
-				effect.EffectData.PropertyChanged -= EffectData_PropertyChanged;
-
-			LivePreviewSurface = null!;
-
-			renderer.Dispose ();
-
-			// Hide progress dialog and clean up events.
-			IProgressDialog dialog = chrome.ProgressDialog;
-			dialog.Hide ();
-			dialog.Canceled -= HandleProgressDialogCancel;
-
-			chrome.MainWindowBusy = false;
-		}
-
-		async void EffectData_PropertyChanged (object? sender, PropertyChangedEventArgs e)
-		{
-			// TODO: calculate bounds
-			handlersInQueue++;
-			await renderer.Finish (cancel: true);
-			handlersInQueue--;
-			if (handlersInQueue > 0) return;
-			renderer.Start (effect, layer.Surface, LivePreviewSurface);
-		}
-
-		void OnUpdate (
-			double progress,
-			RectangleI updatedBounds)
-		{
-			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + " LivePreviewManager.OnUpdate() progress: " + progress);
-			chrome.ProgressDialog.Progress = progress;
-			HandleUpdate (updatedBounds);
-		}
-
-		void OnCompletion (AsyncEffectRenderer.CompletionInfo completion)
-		{
-			Debug.WriteLine (DateTime.Now.ToString ("HH:mm:ss:ffff") + " LivePreviewManager.OnCompletion() cancelled: " + completion.WasCanceled);
-
-			foreach (var ex in completion.Errors)
-				Debug.WriteLine ("AsyncEffectRenderer Error while rendering effect: " + effectName + " exception: " + ex.Message + "\n" + ex.StackTrace);
-
-			if (!IsEnabled)
+			if (!renderTask.TryConsumeBounds (out RectangleI updatedBounds))
 				return;
 
-			if (cancel_live_preview_flag)
-				HandleCancel ();
-			else if (apply_live_preview_flag)
-				HandleApply ();
-		}
-
-		void HandleUpdate (RectangleI bounds)
-		{
 			double scale = workspace.Scale;
-			PointD offset = workspace.Offset;
 
 			// Transform bounds (Image -> Canvas -> Window)
 
 			// Calculate canvas bounds.
 			PointD bounds1 = new (
-				X: bounds.Left * scale,
-				Y: bounds.Top * scale);
+				X: updatedBounds.Left * scale,
+				Y: updatedBounds.Top * scale);
 
 			PointD bounds2 = new (
-				X: (bounds.Right + 1) * scale,
-				Y: (bounds.Bottom + 1) * scale);
+				X: (updatedBounds.Right + 1) * scale,
+				Y: (updatedBounds.Bottom + 1) * scale);
 
 			// TODO Figure out why when scale > 1 that I need add on an
 			// extra pixel of padding.
 			// I must being doing something wrong here.
 			if (scale > 1.0) {
 				//x1 = (bounds.Left-1) * scale;
-				bounds1 = bounds1 with { Y = (bounds.Top - 1) * scale };
+				bounds1 = bounds1 with { Y = (updatedBounds.Top - 1) * scale };
 				//x2 = (bounds.Right+1) * scale;
 				//y2 = (bounds.Bottom+1) * scale;
 			}
-
-			// Calculate window bounds.
-			bounds1 += offset;
-			bounds2 += offset;
 
 			// Convert to integer, carefully not to miss partially covered
 			// pixels by rounding incorrectly.
@@ -315,6 +252,81 @@ public sealed class LivePreviewManager : ILivePreview
 
 			// Tell GTK to expose the drawing area.
 			workspace.ActiveWorkspace.InvalidateWindowRect (areaToInvalidate);
+		}
+	}
+
+	private sealed class RenderSession : ILivePreviewSession
+	{
+		private readonly IChromeService chrome;
+		private readonly IWorkspaceService workspace;
+		private readonly BaseEffect effect;
+		private readonly Func<RenderHandle> start_render;
+		private Task restart = Task.CompletedTask;
+		internal RenderHandle CurrentRender { get; private set; } = null!; // NRT: assigned in Start()
+		internal bool IsActive { get; private set; } // False once canceled, no more restarts
+
+		internal RenderSession (
+			IChromeService chrome,
+			IWorkspaceService workspace,
+			BaseEffect effect,
+			Func<RenderHandle> startRender)
+		{
+			this.chrome = chrome;
+			this.workspace = workspace;
+			this.effect = effect;
+			start_render = startRender;
+		}
+
+		public Gtk.Window ParentWindow => chrome.MainWindow;
+
+		public Task<bool> LaunchSimpleEffectDialog (IAddinLocalizer? localizer = null)
+		{
+			return chrome.LaunchSimpleEffectDialog (
+				chrome.MainWindow,
+				effect,
+				localizer ?? new PintaLocalizer (),
+				workspace,
+				onChanged: _ => NotifyChanged ());
+		}
+
+		internal void Start ()
+		{
+			IsActive = true;
+			CurrentRender = start_render ();
+		}
+
+		public void NotifyChanged ()
+		{
+			if (!IsActive || !restart.IsCompleted) return;
+			restart = RestartAsync (); // New render clones effect, so it sees the changes
+		}
+
+		internal async Task<CompletionInfo> WaitForCompletionAsync ()
+		{
+			await restart;
+			return await CurrentRender.Completion;
+		}
+
+		internal void Cancel ()
+		{
+			IsActive = false;
+			CurrentRender.Cancel ();
+		}
+
+		internal async Task StopAsync ()
+		{
+			Cancel (); // Sets IsActive to false. Keep this in mind
+			await restart; // Ends without starting new render: IsActive is false
+			await CurrentRender.Completion;
+		}
+
+		private async Task RestartAsync () // Ensures no
+						   // two renders overlap in time
+		{
+			CurrentRender.Cancel ();
+			await CurrentRender.Completion;
+			if (IsActive)
+				CurrentRender = start_render ();
 		}
 	}
 }

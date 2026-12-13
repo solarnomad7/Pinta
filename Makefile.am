@@ -64,9 +64,11 @@ list:
 	fi
 
 #target: updatepotfiles - update the POTFILES.in file
+# Note that intltool needs the [type:] prefix to correctly handle .ui files
 updatepotfiles:
-	echo xdg/pinta.desktop.in > po/POTFILES.in
-	echo xdg/pinta.appdata.xml.in >> po/POTFILES.in
+	echo xdg/com.github.PintaProject.Pinta.desktop.in > po/POTFILES.in
+	echo xdg/com.github.PintaProject.Pinta.metainfo.xml.in >> po/POTFILES.in
+	find . -name \*.ui | sort | sed 's/^/[type: gettext\/glade]/' >> po/POTFILES.in
 	find \
 		Pinta \
 		Pinta.Core \
@@ -114,7 +116,7 @@ releasezip:
 
 EXTRA_DIST = Pinta Pinta.Core Pinta.Docking Pinta.Effects Pinta.Gui.Addins Pinta.Gui.Widgets Pinta.Resources Pinta.Tools po xdg tests license-mit.txt \
            license-pdn.txt Pinta.sln pinta.pc.in readme.md intltool-extract.in \
-           intltool-merge.in intltool-update.in installer/linux/install.proj Directory.Build.props Directory.Packages.props
+           intltool-merge.in intltool-update.in installer/addins installer/linux/install.proj properties Directory.Build.props Directory.Packages.props
 
 CLEANFILES = intltool-extract \
 	     intltool-update \

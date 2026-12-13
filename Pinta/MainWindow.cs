@@ -30,6 +30,7 @@ using Mono.Addins;
 using Pinta.Core;
 using Pinta.Docking;
 using Pinta.Gui.Widgets;
+using Pinta.Resources;
 
 namespace Pinta;
 
@@ -39,21 +40,32 @@ internal sealed class MainWindow
 	// NRT - Created in OnActivated
 	WindowShell window_shell = null!;
 	Dock dock = null!;
+	Gio.Menu menu_bar = null!;
+	Gio.Menu image_menu = null!;
+	Gio.Menu view_menu = null!;
 
 	CanvasPad canvas_pad = null!;
 
+	private int main_thread_id = -1;
 	private Gtk.DropTarget drop_target = null!;
 
 	public MainWindow (Adw.Application app)
 	{
 		this.app = app;
 
-		// This needs to match the name of the .desktop file in order to
-		// show the correct application icon under some environments (e.g.
-		// KDE Wayland). See bug 1967687.
-		GLib.Functions.SetPrgname ("pinta");
 		// Set the human-readable application name, used by e.g. gtk_recent_manager_add_item().
 		GLib.Functions.SetApplicationName (Translations.GetString ("Pinta"));
+	}
+
+	/// <summary>
+	/// Performs any initialization that is not related to showing a new
+	/// window (i.e. the Activate () method).
+	/// In particular, the application menu must be initialized here in order to
+	/// appear in the application window later (Gtk.Application.Menubar).
+	/// </summary>
+	public void Startup ()
+	{
+		CreateMainMenu ();
 	}
 
 	public void Activate ()
@@ -64,7 +76,7 @@ internal sealed class MainWindow
 		// Initialize interface things
 		_ = new ActionHandlers ();
 
-		PintaCore.Chrome.InitializeProgessDialog (new ProgressDialog (PintaCore.Chrome));
+		PintaCore.Chrome.InitializeProgessDialog (ProgressDialog.New (PintaCore.Chrome));
 		PintaCore.Chrome.InitializeErrorDialogHandler (ErrorDialog.ShowError);
 		PintaCore.Chrome.InitializeMessageDialog (ErrorDialog.ShowMessage);
 		PintaCore.Chrome.InitializeSimpleEffectDialog (SimpleEffectDialog.Launch);
@@ -81,6 +93,7 @@ internal sealed class MainWindow
 			setupService.RegisterRepositories (true);
 
 		// Look out for any changes in extensions
+		main_thread_id = Environment.CurrentManagedThreadId;
 		AddinManager.AddExtensionNodeHandler (typeof (IExtension), OnExtensionChanged);
 
 		// Load the user's previous settings
@@ -129,10 +142,11 @@ internal sealed class MainWindow
 	{
 		var view = (DocumentViewContent) e.Item;
 
-		if (PintaCore.Workspace.OpenDocuments.IndexOf (view.Document) < 0)
+		int index = PintaCore.Workspace.OpenDocuments.IndexOf (view.Document);
+		if (index < 0)
 			return;
 
-		PintaCore.Actions.Window.SetActiveDocument (view.Document);
+		PintaCore.Workspace.SetActiveDocument (index);
 		PintaCore.Actions.File.Close.Activate ();
 
 		if (PintaCore.Workspace.OpenDocuments.IndexOf (view.Document) < 0)
@@ -151,7 +165,8 @@ internal sealed class MainWindow
 
 		var view = (DocumentViewContent) item;
 
-		PintaCore.Actions.Window.SetActiveDocument (view.Document);
+		int index = PintaCore.Workspace.OpenDocuments.IndexOf (view.Document);
+		PintaCore.Workspace.SetActiveDocument (index);
 		((CanvasWindow) view.Widget).Canvas.Cursor = PintaCore.Tools.CurrentTool?.CurrentCursor;
 	}
 
@@ -162,10 +177,12 @@ internal sealed class MainWindow
 		var notebook = canvas_pad.Notebook;
 		int selected_index = notebook.ActiveItemIndex;
 
-		CanvasWindow canvas = new (PintaCore.Workspace, doc, PintaCore.CanvasGrid) {
-			RulersVisible = PintaCore.Actions.View.Rulers.Value,
-			RulerMetric = GetCurrentRulerMetric ()
-		};
+		CanvasWindow canvas = CanvasWindow.New (
+			PintaCore.Chrome,
+			PintaCore.Tools,
+			doc, PintaCore.CanvasGrid, PintaCore.Settings);
+		canvas.RulersVisible = PintaCore.Actions.View.Rulers.Value;
+		canvas.RulerMetric = GetCurrentRulerMetric ();
 		doc.Workspace.CanvasWindow = canvas;
 		doc.Workspace.Canvas = canvas.Canvas;
 
@@ -177,16 +194,17 @@ internal sealed class MainWindow
 		// Zoom to window only on first show (if we do it always, it will be called on every resize)
 		// Note: this does seem to allow a small flicker where large images are shown at 100% zoom before
 		// zooming out (Bug 1959673)
+		// If the canvas is turned into a custom Gtk.Widget subclass in the future, this could
+		// perhaps be done on the first measurement request
 
 		bool canvasHasBeenShown = false;
 
-		canvas.Canvas.OnResize += (o, e2) => {
-
+		Gtk.Viewport view = (Gtk.Viewport) doc.Workspace.Canvas.Parent!;
+		view.Hadjustment!.OnChanged += (o, e2) => {
 			if (canvasHasBeenShown)
 				return;
 
-			GLib.Functions.TimeoutAdd (
-				0,
+			GLib.Functions.IdleAdd (
 				0,
 				() => {
 					ZoomToWindow_Activated (o, e);
@@ -198,7 +216,7 @@ internal sealed class MainWindow
 			canvasHasBeenShown = true;
 		};
 
-		PintaCore.Actions.View.Rulers.Toggled += (active) => { canvas.RulersVisible = active; };
+		PintaCore.Actions.View.Rulers.Toggled += (active, _) => { canvas.RulersVisible = active; };
 		PintaCore.Actions.View.RulerMetric.OnActivate += (o, args) => {
 			PintaCore.Actions.View.RulerMetric.ChangeState (args.Parameter!);
 			canvas.RulerMetric = GetCurrentRulerMetric ();
@@ -229,7 +247,7 @@ internal sealed class MainWindow
 			var canvas_window = (CanvasWindow) PintaCore.Workspace.ActiveWorkspace.CanvasWindow;
 
 			if ((canvas_window.HasFocus || canvas_window.IsMouseOnCanvas) &&
-				 canvas_window.Canvas.DoKeyPressEvent (controller, args)) {
+				 canvas_window.DoKeyPressEvent (controller, args)) {
 				return true;
 			}
 		}
@@ -239,7 +257,15 @@ internal sealed class MainWindow
 			return true;
 
 		// Finally, see if the palette widget wants it.
-		return PintaCore.Palette.DoKeyPress (args);
+		bool shouldSwapColors = !args.State.HasModifierKey () && args.GetKey ().ToUpper ().Value == Gdk.Constants.KEY_X;
+
+		if (shouldSwapColors) {
+			PintaCore.Palette.SwapColors ();
+			return true;
+		}
+
+		// We return 'false' to indicate that nobody consumed it
+		return false;
 	}
 
 	private void HandleGlobalKeyRelease (
@@ -255,7 +281,7 @@ internal sealed class MainWindow
 		var canvas_window = (CanvasWindow) PintaCore.Workspace.ActiveWorkspace.CanvasWindow;
 
 		if (canvas_window.HasFocus || canvas_window.IsMouseOnCanvas)
-			canvas_window.Canvas.DoKeyReleaseEvent (controller, args);
+			canvas_window.DoKeyReleaseEvent (controller, args);
 	}
 
 	private bool SendToFocusWidget (Gtk.EventControllerKey key_controller)
@@ -266,7 +292,24 @@ internal sealed class MainWindow
 	}
 
 	// Called when an extension node is added or removed
-	private async void OnExtensionChanged (object s, ExtensionNodeEventArgs args)
+	// Note this may be called from any thread, not just the main UI thread!
+	private void OnExtensionChanged (object s, ExtensionNodeEventArgs args)
+	{
+		// Run synchronously if invoked from the main thread, e.g. when loading
+		// addins at startup we require them to be immediately loaded.
+		if (Environment.CurrentManagedThreadId == main_thread_id)
+			UpdateExtension (args);
+		else {
+			// Otherwise, schedule the addin to be loaded/unloaded from the main thread
+			// in case it touches the UI, e.g. to update menu items.
+			GLib.Functions.IdleAdd (GLib.Constants.PRIORITY_DEFAULT_IDLE, () => {
+				UpdateExtension (args);
+				return false;
+			});
+		}
+	}
+
+	private static void UpdateExtension (ExtensionNodeEventArgs args)
 	{
 		if (args.Change == ExtensionChange.Add) {
 			try {
@@ -275,7 +318,7 @@ internal sealed class MainWindow
 			} catch (Exception e) {
 				// Translators: {0} is the name of an add-in.
 				string body = Translations.GetString ("The '{0}' add-in may not be compatible with this version of Pinta", args.ExtensionNode.Addin.Id);
-				await PintaCore.Chrome.ShowErrorDialog (
+				_ = PintaCore.Chrome.ShowErrorDialog (
 					PintaCore.Chrome.MainWindow,
 					Translations.GetString ("Failed to initialize add-in"),
 					body, e.ToString ());
@@ -286,13 +329,14 @@ internal sealed class MainWindow
 		}
 	}
 
-	#region GUI Construction
 	private void CreateWindow ()
 	{
 		// Check for stored window settings
-		int width = PintaCore.Settings.GetSetting ("window-size-width", 1100);
-		int height = PintaCore.Settings.GetSetting ("window-size-height", 750);
-		bool maximize = PintaCore.Settings.GetSetting ("window-maximized", false);
+		int width = PintaCore.Settings.GetSetting (SettingNames.WINDOW_SIZE_WIDTH, 1100);
+		int height = PintaCore.Settings.GetSetting (SettingNames.WINDOW_SIZE_HEIGHT, 750);
+		bool maximize = PintaCore.Settings.GetSetting (SettingNames.WINDOW_MAXIMIZED, false);
+
+		ResourceLoader.LoadCssStyles ();
 
 		window_shell = new WindowShell (
 			app,
@@ -300,10 +344,9 @@ internal sealed class MainWindow
 			"Pinta",
 			width,
 			height,
-			useHeaderBar: PintaCore.System.OperatingSystem != OS.Mac, // On macOS the global menubar is used, but otherwise use a header bar. We also use a regular Gtk window on macOS to have a traditional titlebar with the standard close / minimize buttons.
+			useMenuBar: IsUsingMenuBar (),
 			maximize);
 
-		CreateMainMenu ();
 		CreateMainToolBar ();
 		CreateToolToolBar ();
 
@@ -315,103 +358,119 @@ internal sealed class MainWindow
 		PintaCore.Chrome.InitializeApplication (app);
 		PintaCore.Chrome.InitializeWindowShell (window_shell.Window);
 	}
-	#endregion
+
+	private bool IsUsingMenuBar ()
+	{
+		return PintaCore.Settings.GetSetting (SettingNames.MENUBAR_SHOWN, SettingDefaults.MenuBarShown ());
+	}
 
 	private void CreateMainMenu ()
 	{
-		bool using_header_bar = window_shell.HeaderBar is not null;
-		Gio.Menu menu_bar = Gio.Menu.New ();
+		bool usingMenuBar = IsUsingMenuBar ();
+		bool isMac = PintaCore.System.OperatingSystem == OS.Mac;
 
-		if (!using_header_bar) {
-			app.Menubar = menu_bar;
+		// When using a header bar, the View, Image, Effects, and Adjustments menus
+		// are shown as menu buttons in the toolbar (see CreateMainToolBar ())
 
-			if (PintaCore.System.OperatingSystem == OS.Mac) {
-				// Since GTK 4.14 there is an autogenerated Application menu, so we just need
-				// to register actions with matching names for About, Quit, etc
-				// https://gitlab.gnome.org/GNOME/gtk/-/issues/6762
-				PintaCore.Actions.App.RegisterActions (app);
+		Gio.Menu fileMenu = Gio.Menu.New ();
+		Gio.Menu editMenu = Gio.Menu.New ();
+		Gio.Menu imageMenu = Gio.Menu.New ();
+		Gio.Menu adjustmentsMenu = Gio.Menu.New ();
+		Gio.Menu effectsMenu = Gio.Menu.New ();
+		Gio.Menu addinsMenu = Gio.Menu.New ();
+		Gio.Menu windowMenu = Gio.Menu.New ();
+		Gio.Menu helpMenu = Gio.Menu.New ();
+		Gio.Menu padSection = Gio.Menu.New ();
+
+		Gio.Menu viewMenu = Gio.Menu.New ();
+		viewMenu.AppendSection (null, padSection);
+
+		Gio.Menu menuBar = Gio.Menu.New ();
+		menuBar.AppendSubmenu (Translations.GetString ("_File"), fileMenu);
+		menuBar.AppendSubmenu (Translations.GetString ("_Edit"), editMenu);
+		if (usingMenuBar) {
+			menuBar.AppendSubmenu (Translations.GetString ("_View"), viewMenu);
+			menuBar.AppendSubmenu (Translations.GetString ("_Image"), imageMenu);
+			menuBar.AppendSubmenu (Translations.GetString ("_Adjustments"), adjustmentsMenu);
+			menuBar.AppendSubmenu (Translations.GetString ("Effe_cts"), effectsMenu);
+		}
+		menuBar.AppendSubmenu (Translations.GetString ("A_dd-ins"), addinsMenu);
+		menuBar.AppendSubmenu (Translations.GetString ("_Window"), windowMenu);
+		menuBar.AppendSubmenu (Translations.GetString ("_Help"), helpMenu);
+
+		// --- Global initializations
+
+		if (usingMenuBar)
+			app.Menubar = menuBar;
+
+		// Since GTK 4.14 there is an autogenerated Application menu, so we just need
+		// to register actions with matching names for About, Quit, etc
+		// https://gitlab.gnome.org/GNOME/gtk/-/issues/6762
+		// For non-macOS, we still register the commands here and then other menus add the items.
+		PintaCore.Actions.App.RegisterActions (app);
+
+		PintaCore.Actions.File.RegisterActions (app, fileMenu);
+		PintaCore.Actions.Edit.RegisterActions (app, editMenu);
+		PintaCore.Actions.View.RegisterActions (app, viewMenu);
+		PintaCore.Actions.Image.RegisterActions (app, imageMenu);
+		PintaCore.Actions.Layers.RegisterActions (app);
+		PintaCore.Actions.Addins.RegisterActions (app, addinsMenu);
+		PintaCore.Actions.Window.RegisterActions (app, windowMenu);
+		PintaCore.Actions.Help.RegisterActions (app, helpMenu);
+
+		// When using a header bar, show preferences in the main menu.
+		// Otherwise, add it to the Edit menu (except for macOS, which shows this in the App menu).
+		if (!usingMenuBar || !isMac) {
+			Gio.Menu prefsSection = Gio.Menu.New ();
+			prefsSection.AppendItem (PintaCore.Actions.App.Preferences.CreateMenuItem ());
+
+			if (!usingMenuBar) {
+				menuBar.AppendSection (null, prefsSection);
+			} else {
+				editMenu.AppendSection (null, prefsSection);
 			}
 		}
 
-		var file_menu = Gio.Menu.New ();
-		PintaCore.Actions.File.RegisterActions (app, file_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("_File"), file_menu);
+		PintaCore.Chrome.InitializeMainMenu (adjustmentsMenu, effectsMenu);
 
-		var edit_menu = Gio.Menu.New ();
-		PintaCore.Actions.Edit.RegisterActions (app, edit_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("_Edit"), edit_menu);
+		// --- References to keep
 
-		var view_menu = Gio.Menu.New ();
-		PintaCore.Actions.View.RegisterActions (app, view_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("_View"), view_menu);
-
-		var image_menu = Gio.Menu.New ();
-		PintaCore.Actions.Image.RegisterActions (app, image_menu);
-		if (!using_header_bar)
-			menu_bar.AppendSubmenu (Translations.GetString ("_Image"), image_menu);
-
-		var layers_menu = Gio.Menu.New ();
-		PintaCore.Actions.Layers.RegisterActions (app, layers_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("_Layers"), layers_menu);
-
-		var adj_menu = Gio.Menu.New ();
-		if (!using_header_bar)
-			menu_bar.AppendSubmenu (Translations.GetString ("_Adjustments"), adj_menu);
-
-		var effects_menu = Gio.Menu.New ();
-		if (!using_header_bar)
-			menu_bar.AppendSubmenu (Translations.GetString ("Effe_cts"), effects_menu);
-
-		var addins_menu = Gio.Menu.New ();
-		PintaCore.Actions.Addins.RegisterActions (app, addins_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("A_dd-ins"), addins_menu);
-
-		var window_menu = Gio.Menu.New ();
-		PintaCore.Actions.Window.RegisterActions (app, window_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("_Window"), window_menu);
-
-		var help_menu = Gio.Menu.New ();
-		PintaCore.Actions.Help.RegisterActions (app, help_menu);
-		menu_bar.AppendSubmenu (Translations.GetString ("_Help"), help_menu);
-
-		var pad_section = Gio.Menu.New ();
-		view_menu.AppendSection (null, pad_section);
-
-		if (window_shell.HeaderBar is not null) {
-			var header_bar = window_shell.HeaderBar;
-			header_bar.PackEnd (new Gtk.MenuButton () {
-				MenuModel = menu_bar,
-				IconName = Resources.StandardIcons.OpenMenu,
-				TooltipText = Translations.GetString ("Main Menu"),
-			});
-
-			header_bar.PackEnd (new Gtk.MenuButton () {
-				MenuModel = effects_menu,
-				IconName = Resources.Icons.EffectsDefault,
-				TooltipText = Translations.GetString ("Effects"),
-			});
-
-			header_bar.PackEnd (new Gtk.MenuButton () {
-				MenuModel = adj_menu,
-				IconName = Resources.Icons.AdjustmentsBrightnessContrast,
-				TooltipText = Translations.GetString ("Adjustments"),
-			});
-
-			header_bar.PackEnd (new Gtk.MenuButton () {
-				MenuModel = image_menu,
-				IconName = Resources.StandardIcons.ImageGeneric,
-				TooltipText = Translations.GetString ("Image"),
-			});
-		}
-
-		PintaCore.Chrome.InitializeMainMenu (adj_menu, effects_menu);
+		image_menu = imageMenu;
+		menu_bar = menuBar;
+		view_menu = viewMenu;
 	}
 
 	private void CreateMainToolBar ()
 	{
-		if (window_shell.HeaderBar is not null)
-			PintaCore.Actions.CreateHeaderToolBar (window_shell.HeaderBar!);
-		else {
+		if (window_shell.HeaderBar is not null) {
+			var headerBar = window_shell.HeaderBar;
+			headerBar.PackEnd (GtkExtensions.CreateMenuButton (
+				this.menu_bar,
+				Resources.StandardIcons.OpenMenu,
+				Translations.GetString ("Main Menu")));
+
+			headerBar.PackEnd (GtkExtensions.CreateMenuButton (
+				PintaCore.Chrome.EffectsMenu,
+				Resources.Icons.EffectsDefault,
+				Translations.GetString ("Effects")));
+
+			headerBar.PackEnd (GtkExtensions.CreateMenuButton (
+				PintaCore.Chrome.AdjustmentsMenu,
+				Resources.Icons.AdjustmentsDefault,
+				Translations.GetString ("Adjustments")));
+
+			headerBar.PackEnd (GtkExtensions.CreateMenuButton (
+				this.image_menu,
+				Resources.StandardIcons.ImageGeneric,
+				Translations.GetString ("Image")));
+
+			headerBar.PackEnd (GtkExtensions.CreateMenuButton (
+				this.view_menu,
+				Resources.StandardIcons.ViewReveal,
+				Translations.GetString ("View")));
+
+			PintaCore.Actions.CreateHeaderToolBar (headerBar);
+		} else {
 			var main_toolbar = window_shell.CreateToolBar ("main_toolbar");
 			PintaCore.Actions.CreateToolBar (main_toolbar);
 		}
@@ -429,10 +488,11 @@ internal sealed class MainWindow
 	{
 		Gtk.Box statusbar = window_shell.CreateStatusBar ("statusbar");
 
-		statusbar.Append (new StatusBarColorPaletteWidget () {
-			Hexpand = true,
-			Halign = Gtk.Align.Fill,
-		});
+		StatusBarColorPaletteWidget widget = StatusBarColorPaletteWidget.New (PintaCore.Chrome, PintaCore.Palette, PintaCore.System);
+		widget.Hexpand = true;
+		widget.Halign = Gtk.Align.Fill;
+
+		statusbar.Append (widget);
 
 		PintaCore.Actions.CreateStatusBar (statusbar, PintaCore.Workspace);
 
@@ -447,23 +507,23 @@ internal sealed class MainWindow
 
 	private void CreateDockAndPads (Gtk.Box container)
 	{
-		ToolBoxWidget toolbox = new ();
-		Gtk.ScrolledWindow toolbox_scroll = new () {
-			Child = toolbox,
-			HscrollbarPolicy = Gtk.PolicyType.Never,
-			VscrollbarPolicy = Gtk.PolicyType.Never,
-			HasFrame = false,
-			OverlayScrolling = true,
-			WindowPlacement = Gtk.CornerType.BottomRight,
-		};
+		ToolBoxWidget toolbox = ToolBoxWidget.New (PintaCore.Tools);
+
+		Gtk.ScrolledWindow toolbox_scroll = Gtk.ScrolledWindow.New ();
+		toolbox_scroll.Child = toolbox;
+		toolbox_scroll.HscrollbarPolicy = Gtk.PolicyType.Never;
+		toolbox_scroll.VscrollbarPolicy = Gtk.PolicyType.Never;
+		toolbox_scroll.HasFrame = false;
+		toolbox_scroll.OverlayScrolling = true;
+		toolbox_scroll.WindowPlacement = Gtk.CornerType.BottomRight;
+
 		container.Append (toolbox_scroll);
 		PintaCore.Chrome.InitializeToolBox (toolbox);
 
 		// Dock widget
-		dock = new Dock {
-			Hexpand = true,
-			Halign = Gtk.Align.Fill,
-		};
+		dock = Dock.New ();
+		dock.Hexpand = true;
+		dock.Halign = Gtk.Align.Fill;
 		PintaCore.Chrome.InitializeDock (dock);
 
 		// Canvas pad
@@ -482,32 +542,25 @@ internal sealed class MainWindow
 		container.Append (dock);
 	}
 
-	#region User Settings
-	private const string LastDialogDirSettingKey = "last-dialog-directory";
-	private const string LastSelectedToolSettingKey = "last-selected-tool";
-
 	private void LoadUserSettings ()
 	{
 		dock.LoadSettings (PintaCore.Settings);
 
 		// Set selected tool to last selected or default to the PaintBrush
-		PintaCore.Tools.SetCurrentTool (PintaCore.Settings.GetSetting (LastSelectedToolSettingKey, "PaintBrushTool"));
+		PintaCore.Tools.SetCurrentTool (PintaCore.Settings.GetSetting (SettingNames.LAST_SELECTED_TOOL, "PaintBrushTool"));
 
-		PintaCore.Actions.View.Rulers.Value = PintaCore.Settings.GetSetting ("ruler-shown", false);
-		PintaCore.Actions.View.ToolBar.Value = PintaCore.Settings.GetSetting ("toolbar-shown", true);
-		PintaCore.Actions.View.StatusBar.Value = PintaCore.Settings.GetSetting ("statusbar-shown", true);
-		PintaCore.Actions.View.ToolBox.Value = PintaCore.Settings.GetSetting ("toolbox-shown", true);
-		PintaCore.Actions.View.ImageTabs.Value = PintaCore.Settings.GetSetting ("image-tabs-shown", true);
-		PintaCore.Actions.View.ToolWindows.Value = PintaCore.Settings.GetSetting ("tool-windows-shown", true);
+		PintaCore.Actions.View.Rulers.Value = PintaCore.Settings.GetSetting (SettingNames.RULER_SHOWN, false);
+		PintaCore.Actions.View.ToolBar.Value = PintaCore.Settings.GetSetting (SettingNames.TOOLBAR_SHOWN, true);
+		PintaCore.Actions.View.StatusBar.Value = PintaCore.Settings.GetSetting (SettingNames.STATUSBAR_SHOWN, true);
+		PintaCore.Actions.View.ToolBox.Value = PintaCore.Settings.GetSetting (SettingNames.TOOLBOX_SHOWN, true);
+		PintaCore.Actions.View.ImageTabs.Value = PintaCore.Settings.GetSetting (SettingNames.IMAGE_TABS_SHOWN, true);
+		PintaCore.Actions.View.ToolWindows.Value = PintaCore.Settings.GetSetting (SettingNames.TOOL_WINDOWS_SHOWN, true);
 
-		string dialog_uri = PintaCore.Settings.GetSetting (LastDialogDirSettingKey, PintaCore.RecentFiles.DefaultDialogDirectory?.GetUri () ?? "");
+		string dialog_uri = PintaCore.Settings.GetSetting (SettingNames.LAST_DIALOG_DIRECTORY, PintaCore.RecentFiles.DefaultDialogDirectory?.GetUri () ?? "");
 		PintaCore.RecentFiles.LastDialogDirectory = Gio.FileHelper.NewForUri (dialog_uri);
 
-		MetricType ruler_metric = (MetricType) PintaCore.Settings.GetSetting ("ruler-metric", (int) MetricType.Pixels);
+		MetricType ruler_metric = (MetricType) PintaCore.Settings.GetSetting (SettingNames.RULER_METRIC, (int) MetricType.Pixels);
 		PintaCore.Actions.View.RulerMetric.Activate (GLib.Variant.NewInt32 ((int) ruler_metric));
-
-		int color_scheme = PintaCore.Settings.GetSetting ("color-scheme", 0);
-		PintaCore.Actions.View.ColorScheme.Activate (GLib.Variant.NewInt32 (color_scheme));
 	}
 
 	private void SaveUserSettings ()
@@ -516,27 +569,25 @@ internal sealed class MainWindow
 
 		// Don't store the maximized height if the window is maximized
 		if (!window_shell.Window.IsMaximized ()) {
-			PintaCore.Settings.PutSetting ("window-size-width", window_shell.Window.GetWidth ());
-			PintaCore.Settings.PutSetting ("window-size-height", window_shell.Window.GetHeight ());
+			PintaCore.Settings.PutSetting (SettingNames.WINDOW_SIZE_WIDTH, window_shell.Window.GetWidth ());
+			PintaCore.Settings.PutSetting (SettingNames.WINDOW_SIZE_HEIGHT, window_shell.Window.GetHeight ());
 		}
 
-		PintaCore.Settings.PutSetting ("ruler-metric", (int) GetCurrentRulerMetric ());
-		PintaCore.Settings.PutSetting ("color-scheme", PintaCore.Actions.View.ColorScheme.GetState ()!.GetInt32 ());
-		PintaCore.Settings.PutSetting ("window-maximized", window_shell.Window.IsMaximized ());
-		PintaCore.Settings.PutSetting ("ruler-shown", PintaCore.Actions.View.Rulers.Value);
-		PintaCore.Settings.PutSetting ("image-tabs-shown", PintaCore.Actions.View.ImageTabs.Value);
-		PintaCore.Settings.PutSetting ("tool-windows-shown", PintaCore.Actions.View.ToolWindows.Value);
-		PintaCore.Settings.PutSetting ("toolbar-shown", PintaCore.Actions.View.ToolBar.Value);
-		PintaCore.Settings.PutSetting ("statusbar-shown", PintaCore.Actions.View.StatusBar.Value);
-		PintaCore.Settings.PutSetting ("toolbox-shown", PintaCore.Actions.View.ToolBox.Value);
-		PintaCore.Settings.PutSetting (LastDialogDirSettingKey, PintaCore.RecentFiles.LastDialogDirectory?.GetUri () ?? "");
+		PintaCore.Settings.PutSetting (SettingNames.RULER_METRIC, (int) GetCurrentRulerMetric ());
+		PintaCore.Settings.PutSetting (SettingNames.WINDOW_MAXIMIZED, window_shell.Window.IsMaximized ());
+		PintaCore.Settings.PutSetting (SettingNames.RULER_SHOWN, PintaCore.Actions.View.Rulers.Value);
+		PintaCore.Settings.PutSetting (SettingNames.IMAGE_TABS_SHOWN, PintaCore.Actions.View.ImageTabs.Value);
+		PintaCore.Settings.PutSetting (SettingNames.TOOL_WINDOWS_SHOWN, PintaCore.Actions.View.ToolWindows.Value);
+		PintaCore.Settings.PutSetting (SettingNames.TOOLBAR_SHOWN, PintaCore.Actions.View.ToolBar.Value);
+		PintaCore.Settings.PutSetting (SettingNames.STATUSBAR_SHOWN, PintaCore.Actions.View.StatusBar.Value);
+		PintaCore.Settings.PutSetting (SettingNames.TOOLBOX_SHOWN, PintaCore.Actions.View.ToolBox.Value);
+		PintaCore.Settings.PutSetting (SettingNames.LAST_DIALOG_DIRECTORY, PintaCore.RecentFiles.LastDialogDirectory?.GetUri () ?? "");
 
 		if (PintaCore.Tools.CurrentTool is BaseTool tool)
-			PintaCore.Settings.PutSetting (LastSelectedToolSettingKey, tool.GetType ().Name);
+			PintaCore.Settings.PutSetting (SettingNames.LAST_SELECTED_TOOL, tool.GetType ().Name);
 
 		PintaCore.Settings.DoSaveSettingsBeforeQuit ();
 	}
-	#endregion
 
 	#region Action Handlers
 	private bool HandleCloseRequest (object o, EventArgs args)
@@ -552,7 +603,18 @@ internal sealed class MainWindow
 		if (args.Value.GetBoxed (Gdk.FileList.GetGType ()) is not Gdk.FileList file_list)
 			return false;
 
-		foreach (Gio.File file in file_list.GetFilesHelper ()) {
+		foreach (Gio.File file_dropped in file_list.GetFilesHelper ()) {
+			Gio.File file = file_dropped;
+
+			// On macOS, GTK4 pasteboard currently provides malformed URIs where the scheme is URL-encoded
+			// (e.g., "file%3A///" instead of "file:///"). Because of this, GIO fails to recognize it as a local file.
+			// This was fixed in GTK 4.23.1, so this workaround can be removed once Pinta requires GTK >= 4.23.1.
+			string parseName = file_dropped.GetParseName ();
+			if (parseName.StartsWith ("file%3A///", StringComparison.OrdinalIgnoreCase)) {
+				string decodedUri = Uri.UnescapeDataString (parseName);
+				file = Gio.FileHelper.NewForUri (decodedUri);
+			}
+
 			PintaCore.Workspace.OpenFile (file);
 
 			if (file.GetUriScheme () is string scheme &&
@@ -568,7 +630,7 @@ internal sealed class MainWindow
 
 	private void ZoomToSelection_Activated (object sender, EventArgs e)
 	{
-		PintaCore.Workspace.ActiveWorkspace.ZoomToCanvasRectangle (PintaCore.Workspace.ActiveDocument.Selection.SelectionPath.GetBounds ().ToDouble ());
+		PintaCore.Workspace.ActiveWorkspace.ZoomToCanvasRectangle (PintaCore.Workspace.ActiveDocument.Selection.GetBounds ());
 	}
 
 	private void ZoomToWindow_Activated (object sender, EventArgs e)

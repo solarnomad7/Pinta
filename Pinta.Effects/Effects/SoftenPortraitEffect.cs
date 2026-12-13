@@ -37,7 +37,6 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -48,7 +47,7 @@ public sealed class SoftenPortraitEffect : BaseEffect
 	private readonly UnaryPixelOps.Desaturate desaturate_op;
 	private readonly UserBlendOps.OverlayBlendOp overlay_op;
 
-	public override string Icon => Pinta.Resources.Icons.EffectsPhotoSoftenPortrait;
+	public override string Icon => Resources.Icons.EffectsPhotoSoftenPortrait;
 
 	public sealed override bool IsTileable => true;
 
@@ -60,13 +59,8 @@ public sealed class SoftenPortraitEffect : BaseEffect
 
 	public SoftenPortraitData Data => (SoftenPortraitData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
 	public SoftenPortraitEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
-
 		EffectData = new SoftenPortraitData ();
 
 		blur_effect = new GaussianBlurEffect (services);
@@ -75,8 +69,8 @@ public sealed class SoftenPortraitEffect : BaseEffect
 		overlay_op = new UserBlendOps.OverlayBlendOp ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	private sealed record SoftenPortraitSettings (
 		float redAdjust,
@@ -111,21 +105,27 @@ public sealed class SoftenPortraitEffect : BaseEffect
 
 		foreach (var pixel in Tiling.GeneratePixelOffsets (roi, source.GetSize ())) {
 			ColorBgra srcGrey = desaturate_op.Apply (src_data[pixel.memoryOffset]);
-			srcGrey.R = Utility.ClampToByte ((int) (srcGrey.R * settings.redAdjust));
-			srcGrey.B = Utility.ClampToByte ((int) (srcGrey.B * settings.blueAdjust));
-			dst_data[pixel.memoryOffset] = overlay_op.Apply (srcGrey, dst_data[pixel.memoryOffset]);
+			ColorBgra effective = ColorBgra.FromBgra (
+				b: Utility.ClampToByte ((int) (srcGrey.B * settings.blueAdjust)),
+				g: srcGrey.G,
+				r: Utility.ClampToByte ((int) (srcGrey.R * settings.redAdjust)),
+				a: srcGrey.A);
+			dst_data[pixel.memoryOffset] = overlay_op.Apply (effective, dst_data[pixel.memoryOffset]);
 		}
 	}
 }
 
 public sealed class SoftenPortraitData : EffectData
 {
-	[Caption ("Softness"), MinimumValue (0), MaximumValue (10)]
+	[Caption ("Softness")]
+	[MinimumValue (0), MaximumValue (10)]
 	public int Softness { get; set; } = 5;
 
-	[Caption ("Lighting"), MinimumValue (-20), MaximumValue (20)]
+	[Caption ("Lighting")]
+	[MinimumValue (-20), MaximumValue (20)]
 	public int Lighting { get; set; } = 0;
 
-	[Caption ("Warmth"), MinimumValue (0), MaximumValue (20)]
+	[Caption ("Warmth")]
+	[MinimumValue (0), MaximumValue (20)]
 	public int Warmth { get; set; } = 10;
 }

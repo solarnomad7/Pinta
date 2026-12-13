@@ -4,7 +4,7 @@
 // Author:
 //       Cameron White <cameronwhite91@gmail.com>
 //
-// Copyright (c) 2022 
+// Copyright (c) 2022
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -37,6 +37,42 @@ public readonly record struct RectangleD (
 	public RectangleD (in PointD point, double width, double height)
 		: this (point.X, point.Y, width, height)
 	{ }
+
+	public static RectangleD FromLTRB (
+		double left,
+		double top,
+		double right,
+		double bottom
+	)
+		=> new (
+			left,
+			top,
+			right - left + 1,
+			bottom - top + 1);
+
+	/// <summary>
+	/// Creates a rectangle from the provided points.
+	/// Note that the second point will be the bottom right corner of the rectangle,
+	/// and the pixel is not inside the rectangle itself.
+	/// <param name="invertIfNegative">
+	/// Flips the start and end points if necessary to produce a rectangle with positive width and height.
+	/// Otherwise, a negative width or height is clamped to zero.
+	/// </param>
+	/// </summary>
+	public static RectangleD FromPoints (in PointD a, in PointD b, bool invertIfNegative = true)
+	{
+		if (invertIfNegative) {
+			double x1 = Math.Min (a.X, b.X);
+			double y1 = Math.Min (a.Y, b.Y);
+			double x2 = Math.Max (a.X, b.X);
+			double y2 = Math.Max (a.Y, b.Y);
+			return new (x1, y1, x2 - x1, y2 - y1);
+		} else {
+			double width = Math.Max (0.0, b.X - a.X);
+			double height = Math.Max (0.0, b.Y - a.Y);
+			return new (a.X, a.Y, width, height);
+		}
+	}
 
 	public static RectangleD Zero { get; } = new (0d, 0d, 0d, 0d);
 
@@ -76,11 +112,29 @@ public readonly record struct RectangleD (
 	public readonly bool ContainsPoint (in PointD point)
 		=> ContainsPoint (point.X, point.Y);
 
+	/// <summary>
+	/// Position of the rectangle's top left corner.
+	/// </summary>
 	public readonly PointD Location ()
 		=> new (X, Y);
 
+	/// <summary>
+	/// Position of the rectangle's bottom right corner.
+	/// </summary>
+	public readonly PointD EndLocation ()
+		=> new (X + Width, Y + Height);
+
 	public readonly PointD GetCenter ()
 		=> new (X + 0.5 * Width, Y + 0.5 * Height);
+
+	public RectangleD Union (in RectangleD b)
+	{
+		double left = Math.Min (Left, b.Left);
+		double right = Math.Max (Right, b.Right);
+		double top = Math.Min (Top, b.Top);
+		double bottom = Math.Max (Bottom, b.Bottom);
+		return FromLTRB (left, top, right, bottom);
+	}
 
 	public readonly RectangleD Inflated (double width, double height)
 	{
@@ -130,6 +184,20 @@ public readonly record struct RectangleI (
 			top,
 			right - left + 1,
 			bottom - top + 1);
+
+	/// <summary>
+	/// Creates a rectangle with positive width & height from the provided points.
+	/// Note that the second point will be the bottom right corner of the rectangle,
+	/// and the pixel is not inside the rectangle itself.
+	/// </summary>
+	public static RectangleI FromPoints (in PointI a, in PointI b)
+	{
+		int x1 = Math.Min (a.X, b.X);
+		int y1 = Math.Min (a.Y, b.Y);
+		int x2 = Math.Max (a.X, b.X);
+		int y2 = Math.Max (a.Y, b.Y);
+		return new (x1, y1, x2 - x1, y2 - y1);
+	}
 
 	public readonly RectangleD ToDouble ()
 		=> new (X, Y, Width, Height);

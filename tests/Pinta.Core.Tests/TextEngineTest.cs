@@ -66,7 +66,7 @@ internal sealed class TextEngineTest
 	{
 		TextEngine engine = new (["foo", "bar"]);
 		engine.SetCursorPosition (new TextPosition (1, 0), true);
-		engine.PerformBackspace ();
+		engine.PerformBackspace (false);
 
 		Assert.That (engine.LineCount, Is.EqualTo (1));
 		Assert.That (engine.ToString (), Is.EqualTo ("foobar"));
@@ -80,24 +80,51 @@ internal sealed class TextEngineTest
 
 		// End of a line.
 		engine.SetCursorPosition (new TextPosition (0, 6), true);
-		engine.PerformBackspace ();
+		engine.PerformBackspace (false);
 
 		Assert.That (engine.Lines[0], Is.EqualTo ("a\u0304\u0308b"));
 		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 4)));
 
 		// First character of a line.
 		engine.SetCursorPosition (new TextPosition (1, 2), true);
-		engine.PerformBackspace ();
+		engine.PerformBackspace (false);
 
 		Assert.That (engine.Lines[1], Is.EqualTo ("ba\u0304\u0308"));
 		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (1, 0)));
 
 		// Middle of a line.
 		engine.SetCursorPosition (new TextPosition (2, 3), true);
-		engine.PerformBackspace ();
+		engine.PerformBackspace (false);
 
 		Assert.That (engine.Lines[2], Is.EqualTo ("ba\u0304\u0308"));
 		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (2, 1)));
+	}
+
+	[Test]
+	public void ControlBackspace ()
+	{
+		TextEngine engine = new ([string.Join ("  ", test_snippet)]);
+
+		engine.SetCursorPosition (new TextPosition (0, 19), true);
+		engine.PerformBackspace (true);
+
+		Assert.That (engine.Lines[0], Is.EqualTo ("a\u0304\u0308bc\u0327  c\u0327ba\u0304\u0308  a\u0304\u0308"));
+		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 16)));
+
+		engine.PerformBackspace (true);
+
+		Assert.That (engine.Lines[0], Is.EqualTo ("a\u0304\u0308bc\u0327  a\u0304\u0308"));
+		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 8)));
+
+		engine.PerformBackspace (true);
+
+		Assert.That (engine.Lines[0], Is.EqualTo ("a\u0304\u0308"));
+		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 0)));
+
+		engine.PerformBackspace (true);
+
+		Assert.That (engine.Lines[0], Is.EqualTo ("a\u0304\u0308"));
+		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 0)));
 	}
 
 	[Test]
@@ -150,7 +177,7 @@ internal sealed class TextEngineTest
 	[Test]
 	public void PerformLeftRight ()
 	{
-		TextEngine engine = new (test_snippet);
+		TextEngine engine = new (test_snippet.Append ("a longer line"));
 
 		engine.SetCursorPosition (new TextPosition (0, 3), true);
 		engine.PerformRight (false, false);
@@ -174,13 +201,18 @@ internal sealed class TextEngineTest
 
 		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 6)));
 
+		// Test bug #1824, when going from a longer line up to a shorter line
+		engine.SetCursorPosition (new TextPosition (3, 0), true); ;
+		engine.PerformLeft (false, false);
+		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (2, 6)));
+
 		// Should stay at the beginning / end when attempting to advance further.
 		engine.SetCursorPosition (new TextPosition (0, 0), true);
 		engine.PerformLeft (false, false);
 
 		Assert.That (engine.CurrentPosition, Is.EqualTo (new TextPosition (0, 0)));
 
-		TextPosition endPosition = new (test_snippet.Count - 1, test_snippet.Last ().Length);
+		TextPosition endPosition = new (engine.LineCount - 1, engine.Lines.Last ().Length);
 		engine.SetCursorPosition (endPosition, true);
 		engine.PerformRight (false, false);
 

@@ -5,13 +5,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class FeatherEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsDefault;
+	public override string Icon => Resources.Icons.EffectsObjectFeatherObject;
 
 	// Takes two passes, so must be multithreaded internally
 	public sealed override bool IsTileable => false;
@@ -24,19 +23,15 @@ public sealed class FeatherEffect : BaseEffect
 
 	public FeatherData Data => (FeatherData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
 	private readonly ISystemService system;
-	private readonly IWorkspaceService workspace;
 	public FeatherEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		system = services.GetService<ISystemService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new FeatherData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	protected override void Render (
 		ImageSurface src,
@@ -157,7 +152,7 @@ public sealed class FeatherEffect : BaseEffect
 					}
 
 					if (lowestAlpha < dst_data[pixel_index].A)
-						dst_data[pixel_index] = src_data[pixel_index].ToStraightAlpha ().NewAlpha (lowestAlpha).ToPremultipliedAlpha ();
+						dst_data[pixel_index] = src_data[pixel_index].NewAlpha (lowestAlpha);
 				}
 			}
 		);
@@ -165,10 +160,12 @@ public sealed class FeatherEffect : BaseEffect
 
 	public sealed class FeatherData : EffectData
 	{
-		[Caption ("Radius"), MinimumValue (1), MaximumValue (100)]
+		[Caption ("Radius")]
+		[MinimumValue (1), MaximumValue (100)]
 		public int Radius { get; set; } = 6;
 
-		[Caption ("Tolerance"), MinimumValue (0), MaximumValue (255)]
+		[Caption ("Tolerance")]
+		[MinimumValue (0), MaximumValue (255)]
 		public int Tolerance { get; set; } = 20;
 
 		[Caption ("Feather Canvas Edge")]

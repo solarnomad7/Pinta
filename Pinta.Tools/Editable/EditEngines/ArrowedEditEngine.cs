@@ -1,21 +1,21 @@
-// 
+//
 // ArrowedEditEngine.cs
-//  
+//
 // Author:
 //	   Andrew Davis <andrew.3.1415@gmail.com>
-// 
+//
 // Copyright (c) 2014 Andrew Davis, GSoC 2014
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -55,12 +55,6 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 	private Gtk.Box toolbar = null!;
 	private bool extra_toolbar_items_added = false;
 
-	private static string ARROW1_SETTING (string prefix) => $"{prefix}-arrow1";
-	private static string ARROW2_SETTING (string prefix) => $"{prefix}-arrow2";
-	private static string ARROW_SIZE_SETTING (string prefix) => $"{prefix}-arrow-size";
-	private static string ARROW_ANGLE_SETTING (string prefix) => $"{prefix}-arrow-angle";
-	private static string ARROW_LENGTH_SETTING (string prefix) => $"{prefix}-arrow-length";
-
 	private bool ArrowOneEnabled => ArrowOneEnabledCheckBox.Active;
 	private bool ArrowTwoEnabled => ArrowTwoEnabledCheckBox.Active;
 
@@ -74,24 +68,24 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 		base.OnSaveSettings (settings, toolPrefix);
 
 		if (show_arrow_one_box is not null)
-			settings.PutSetting (ARROW1_SETTING (toolPrefix), show_arrow_one_box.Active);
+			settings.PutSetting (SettingNames.Arrow1 (toolPrefix), show_arrow_one_box.Active);
 
 		if (show_arrow_two_box is not null)
-			settings.PutSetting (ARROW2_SETTING (toolPrefix), show_arrow_two_box.Active);
+			settings.PutSetting (SettingNames.Arrow2 (toolPrefix), show_arrow_two_box.Active);
 
 		if (arrow_size is not null)
-			settings.PutSetting (ARROW_SIZE_SETTING (toolPrefix), arrow_size.GetValueAsInt ());
+			settings.PutSetting (SettingNames.ArrowSize (toolPrefix), arrow_size.GetValueAsInt ());
 
 		if (arrow_angle_offset is not null)
-			settings.PutSetting (ARROW_ANGLE_SETTING (toolPrefix), arrow_angle_offset.GetValueAsInt ());
+			settings.PutSetting (SettingNames.ArrowAngle (toolPrefix), arrow_angle_offset.GetValueAsInt ());
 
 		if (arrow_length_offset is not null)
-			settings.PutSetting (ARROW_LENGTH_SETTING (toolPrefix), arrow_length_offset.GetValueAsInt ());
+			settings.PutSetting (SettingNames.ArrowLength (toolPrefix), arrow_length_offset.GetValueAsInt ());
 	}
 
-	public override void HandleBuildToolBar (Gtk.Box tb, ISettingsService settings, string toolPrefix)
+	protected override void BuildShapeToolBar (Gtk.Box tb, ISettingsService settings, string toolPrefix)
 	{
-		base.HandleBuildToolBar (tb, settings, toolPrefix);
+		base.BuildShapeToolBar (tb, settings, toolPrefix);
 
 		this.settings = settings;
 		tool_prefix = toolPrefix;
@@ -232,7 +226,7 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 	}
 
 
-	protected override void DrawExtras (ref RectangleD? dirty, Context g, ShapeEngine engine)
+	protected override void DrawExtras (ref RectangleD? totalDirty, Context g, ShapeEngine engine)
 	{
 		if (engine is LineCurveSeriesEngine lCSEngine && engine.ControlPoints.Count > 0) {
 
@@ -240,25 +234,25 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 			ReadOnlySpan<GeneratedPoint> genPoints = engine.GeneratedPoints;
 
 			if (lCSEngine.Arrow1.Show && genPoints.Length > 1) {
-				var rect = lCSEngine.Arrow1.Draw (
+				RectangleD dirty = lCSEngine.Arrow1.Draw (
 					g,
 					lCSEngine.OutlineColor,
 					genPoints[0].Position,
 					genPoints[1].Position);
-				dirty = dirty.UnionRectangles (rect);
+				totalDirty = totalDirty?.Union (dirty) ?? dirty;
 			}
 
 			if (lCSEngine.Arrow2.Show && genPoints.Length > 1) {
-				var rect = lCSEngine.Arrow2.Draw (
+				RectangleD dirty = lCSEngine.Arrow2.Draw (
 					g,
 					lCSEngine.OutlineColor,
 					genPoints[^1].Position,
 					genPoints[^2].Position);
-				dirty = dirty.UnionRectangles (rect);
+				totalDirty = totalDirty?.Union (dirty) ?? dirty;
 			}
 		}
 
-		base.DrawExtras (ref dirty, g, engine);
+		base.DrawExtras (ref totalDirty, g, engine);
 	}
 
 	private Gtk.Separator ArrowSeparator
@@ -274,7 +268,7 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 	{
 		Gtk.CheckButton result = Gtk.CheckButton.NewWithLabel ("1");
 		result.FocusOnClick = false;
-		result.Active = settings.GetSetting (ARROW1_SETTING (tool_prefix), previous_settings_1.Show);
+		result.Active = settings.GetSetting (SettingNames.Arrow1 (tool_prefix), previous_settings_1.Show);
 		result.OnToggled += (o, e) => ArrowEnabledToggled (true);
 		return result;
 	}
@@ -286,7 +280,7 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 	{
 		Gtk.CheckButton result = Gtk.CheckButton.NewWithLabel ("2");
 		result.FocusOnClick = false;
-		result.Active = settings.GetSetting (ARROW2_SETTING (tool_prefix), previous_settings_2.Show);
+		result.Active = settings.GetSetting (SettingNames.Arrow2 (tool_prefix), previous_settings_2.Show);
 		result.OnToggled += (o, e) => ArrowEnabledToggled (false);
 		return result;
 	}
@@ -299,7 +293,7 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 
 	private Gtk.SpinButton CreateArrowSize ()
 	{
-		Gtk.SpinButton result = GtkExtensions.CreateToolBarSpinButton (1, 100, 1, settings.GetSetting (ARROW_SIZE_SETTING (tool_prefix), 10));
+		Gtk.SpinButton result = GtkExtensions.CreateToolBarSpinButton (1, 100, 1, settings.GetSetting (SettingNames.ArrowSize (tool_prefix), 10));
 		result.OnValueChanged += (o, e) => {
 			var activeEngine = (LineCurveSeriesEngine?) ActiveShapeEngine;
 			if (activeEngine == null) return;
@@ -320,7 +314,7 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 
 	private Gtk.SpinButton CreateArrowAngleOffset ()
 	{
-		Gtk.SpinButton result = GtkExtensions.CreateToolBarSpinButton (-89, 89, 1, settings.GetSetting (ARROW_ANGLE_SETTING (tool_prefix), 15));
+		Gtk.SpinButton result = GtkExtensions.CreateToolBarSpinButton (-89, 89, 1, settings.GetSetting (SettingNames.ArrowAngle (tool_prefix), 15));
 		result.OnValueChanged += (o, e) => {
 			var activeEngine = (LineCurveSeriesEngine?) ActiveShapeEngine;
 			if (activeEngine == null) return;
@@ -341,7 +335,7 @@ public abstract class ArrowedEditEngine : BaseEditEngine
 
 	private Gtk.SpinButton CreateArrowLengthOffset ()
 	{
-		Gtk.SpinButton result = GtkExtensions.CreateToolBarSpinButton (-100, 100, 1, settings.GetSetting (ARROW_LENGTH_SETTING (tool_prefix), 10));
+		Gtk.SpinButton result = GtkExtensions.CreateToolBarSpinButton (-100, 100, 1, settings.GetSetting (SettingNames.ArrowLength (tool_prefix), 10));
 		result.OnValueChanged += (o, e) => {
 			var activeEngine = (LineCurveSeriesEngine?) ActiveShapeEngine;
 			if (activeEngine == null) return;

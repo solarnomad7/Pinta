@@ -25,7 +25,8 @@
 // THE SOFTWARE.
 
 using System;
-using Gio;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using GObject;
 
 namespace Pinta.Core;
@@ -37,50 +38,74 @@ public class Command
 {
 	public Gio.SimpleAction Action { get; }
 	public string Name => Action.Name!;
-	public SignalHandler<SimpleAction, SimpleAction.ActivateSignalArgs>? Activated;
+	public event SignalHandler<Gio.SimpleAction, Gio.SimpleAction.ActivateSignalArgs>? Activated;
 	public void Activate ()
 	{
 		Action.Activate (null);
 	}
 
 	public string Label { get; }
-	public string? ShortLabel { get; set; }
+	public string? ShortLabel { get; init; }
 	public string? Tooltip { get; }
 	public string? IconName { get; }
 	public string FullName => $"app.{Name}";
-	public bool IsImportant { get; set; } = false;
-	public bool Sensitive { get => Action.Enabled; set => Action.Enabled = value; }
+	public bool IsImportant { get; } = false;
+	public bool Sensitive {
+		get => Action.Enabled;
+		set => Action.Enabled = value;
+	}
+	public ImmutableArray<string> Shortcuts { get; }
 
-	public Command (string name, string label, string? tooltip, string? icon_name, GLib.Variant? state = null)
+	public Command (
+		string name,
+		string label,
+		string? tooltip,
+		string? icon_name,
+		GLib.Variant? state = null,
+		IReadOnlyList<string>? shortcuts = null)
 	{
-		if (state is not null)
-			Action = Gio.SimpleAction.NewStateful (name, null, state);
-		else
-			Action = Gio.SimpleAction.New (name, null);
+		Action =
+			state is null
+			? Gio.SimpleAction.New (name, null)
+			: Gio.SimpleAction.NewStateful (name, null, state);
 
-		Action.OnActivate += (o, args) => {
-			Activated?.Invoke (o, args);
-		};
+		Action.OnActivate += (o, args) => Activated?.Invoke (o, args);
 
 		Label = label;
 		Tooltip = tooltip;
 		IconName = icon_name;
+
+		Shortcuts =
+			shortcuts is null
+			? []
+			: [.. shortcuts];
 	}
 
 	public Gio.MenuItem CreateMenuItem ()
-	{
-		return Gio.MenuItem.New (Label, FullName);
-	}
+		=> Gio.MenuItem.New (Label, FullName);
 }
 
 public sealed class ToggleCommand : Command
 {
-	public ToggleCommand (string name, string label, string? tooltip, string? stock_id)
-	    : base (name, label, tooltip, stock_id, GLib.Variant.NewBoolean (false))
+	public ToggleCommand (
+		string name,
+		string label,
+		string? tooltip,
+		string? stock_id,
+		IReadOnlyList<string>? shortcuts = null
+	)
+		: base (
+			name,
+			label,
+			tooltip,
+			stock_id,
+			GLib.Variant.NewBoolean (false),
+			shortcuts
+		)
 	{
-		Activated += (o, args) => {
+		Activated += (_, _) => {
 			bool active = !State.GetBoolean ();
-			Toggled?.Invoke (active);
+			Toggled?.Invoke (active, interactive: true);
 			Action.ChangeState (GLib.Variant.NewBoolean (active));
 		};
 	}
@@ -88,15 +113,14 @@ public sealed class ToggleCommand : Command
 	public bool Value {
 		get => State.GetBoolean ();
 		set {
-			if (value != Value) {
-				Toggled?.Invoke (value);
-				Action.ChangeState (GLib.Variant.NewBoolean (value));
-			}
+			if (value == Value) return;
+			Toggled?.Invoke (value, interactive: false);
+			Action.ChangeState (GLib.Variant.NewBoolean (value));
 		}
 	}
 
-	public delegate void ToggledHandler (bool value);
-	public ToggledHandler? Toggled;
+	public delegate void ToggledHandler (bool value, bool interactive);
+	public event ToggledHandler? Toggled;
 
 	private GLib.Variant State => Action.GetState () ?? throw new InvalidOperationException ("Action should not be stateless!");
 }

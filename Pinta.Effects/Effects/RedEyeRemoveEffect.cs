@@ -11,13 +11,12 @@ using System;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
 public sealed class RedEyeRemoveEffect : BaseEffect
 {
-	public override string Icon => Pinta.Resources.Icons.EffectsPhotoRedEyeRemove;
+	public override string Icon => Resources.Icons.EffectsPhotoRedEyeRemove;
 
 	public sealed override bool IsTileable => true;
 
@@ -29,18 +28,13 @@ public sealed class RedEyeRemoveEffect : BaseEffect
 
 	public RedEyeRemoveData Data => (RedEyeRemoveData) EffectData!;  // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
-	private readonly IWorkspaceService workspace;
-
-	public RedEyeRemoveEffect (IServiceProvider services)
+	public RedEyeRemoveEffect (IServiceProvider _)
 	{
-		chrome = services.GetService<IChromeService> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new RedEyeRemoveData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	public override void Render (ImageSurface source, ImageSurface destination, ReadOnlySpan<RectangleI> rois)
 	{
@@ -51,12 +45,13 @@ public sealed class RedEyeRemoveEffect : BaseEffect
 
 public sealed class RedEyeRemoveData : EffectData
 {
-	[Caption ("Tolerance"), MinimumValue (0), MaximumValue (100)]
+	[Caption ("Tolerance")]
+	[MinimumValue (0), MaximumValue (100)]
 	public int Tolerance { get; set; } = 70;
 
-	[MinimumValue (0), MaximumValue (100)]
 	[Caption ("Saturation Percentage")]
 	[Hint ("Hint: For best results, first use selection tools to select each eye.")]
+	[MinimumValue (0), MaximumValue (100)]
 	public int Saturation { get; set; } = 90;
 }
 

@@ -1,21 +1,21 @@
-// 
+//
 // EditActions.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -25,6 +25,7 @@
 // THE SOFTWARE.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Cairo;
 
@@ -52,6 +53,7 @@ public sealed class EditActions
 	public Command ResizePalette { get; }
 
 	private Gio.File? last_palette_dir = null;
+	private Document? active_document = null;
 
 	private readonly ChromeManager chrome;
 	private readonly PaletteFormatManager palette_formats;
@@ -65,25 +67,128 @@ public sealed class EditActions
 		ToolManager tools,
 		WorkspaceManager workspace)
 	{
-		Undo = new Command ("undo", Translations.GetString ("Undo"), null, Resources.StandardIcons.EditUndo);
-		Redo = new Command ("redo", Translations.GetString ("Redo"), null, Resources.StandardIcons.EditRedo);
-		Cut = new Command ("cut", Translations.GetString ("Cut"), null, Resources.StandardIcons.EditCut);
-		Copy = new Command ("copy", Translations.GetString ("Copy"), null, Resources.StandardIcons.EditCopy);
-		CopyMerged = new Command ("copymerged", Translations.GetString ("Copy Merged"), null, Resources.StandardIcons.EditCopy);
-		Paste = new Command ("paste", Translations.GetString ("Paste"), null, Resources.StandardIcons.EditPaste);
-		PasteIntoNewLayer = new Command ("pasteintonewlayer", Translations.GetString ("Paste Into New Layer"), null, Resources.StandardIcons.EditPaste);
-		PasteIntoNewImage = new Command ("pasteintonewimage", Translations.GetString ("Paste Into New Image"), null, Resources.StandardIcons.EditPaste);
-		EraseSelection = new Command ("eraseselection", Translations.GetString ("Erase Selection"), null, Resources.Icons.EditSelectionErase);
-		FillSelection = new Command ("fillselection", Translations.GetString ("Fill Selection"), null, Resources.Icons.EditSelectionFill);
-		InvertSelection = new Command ("invertselection", Translations.GetString ("Invert Selection"), null, Resources.Icons.EditSelectionFill);
-		OffsetSelection = new Command ("offsetselection", Translations.GetString ("Offset Selection"), null, Resources.Icons.EditSelectionOffset);
-		SelectAll = new Command ("selectall", Translations.GetString ("Select All"), null, Resources.StandardIcons.EditSelectAll);
-		Deselect = new Command ("deselect", Translations.GetString ("Deselect All"), null, Resources.Icons.EditSelectionNone);
+		Undo = new Command (
+			"undo",
+			Translations.GetString ("Undo"),
+			null,
+			Resources.StandardIcons.EditUndo,
+			shortcuts: ["<Primary>Z"]);
 
-		LoadPalette = new Command ("loadpalette", Translations.GetString ("Open..."), null, Resources.StandardIcons.DocumentOpen);
-		SavePalette = new Command ("savepalette", Translations.GetString ("Save As..."), null, Resources.StandardIcons.DocumentSave);
-		ResetPalette = new Command ("resetpalette", Translations.GetString ("Reset to Default"), null, Resources.StandardIcons.DocumentRevert);
-		ResizePalette = new Command ("resizepalette", Translations.GetString ("Set Number of Colors"), null, Resources.Icons.ImageResize);
+		Redo = new Command (
+			"redo",
+			Translations.GetString ("Redo"),
+			null,
+			Resources.StandardIcons.EditRedo,
+			shortcuts: ["<Primary><Shift>Z", "<Ctrl>Y"]);
+
+		Cut = new Command (
+			"cut",
+			Translations.GetString ("Cut"),
+			null,
+			Resources.StandardIcons.EditCut,
+			shortcuts: ["<Primary>X"]);
+
+		Copy = new Command (
+			"copy",
+			Translations.GetString ("Copy"),
+			null,
+			Resources.StandardIcons.EditCopy,
+			shortcuts: ["<Primary>C"]);
+
+		CopyMerged = new Command (
+			"copymerged",
+			Translations.GetString ("Copy Merged"),
+			null,
+			Resources.StandardIcons.EditCopy,
+			shortcuts: ["<Primary><Shift>C"]);
+
+		Paste = new Command (
+			"paste",
+			Translations.GetString ("Paste"),
+			null,
+			Resources.StandardIcons.EditPaste,
+			shortcuts: ["<Primary>V"]);
+
+		PasteIntoNewLayer = new Command (
+			"pasteintonewlayer",
+			Translations.GetString ("Paste Into New Layer"),
+			null,
+			Resources.StandardIcons.EditPaste,
+			shortcuts: ["<Primary><Shift>V"]);
+
+		// Note: <Ctrl><Alt>V shortcut doesn't seem to work on Windows & macOS (bug 2047921).
+		PasteIntoNewImage = new Command (
+			"pasteintonewimage",
+			Translations.GetString ("Paste Into New Image"),
+			null,
+			Resources.StandardIcons.EditPaste,
+			shortcuts: ["<Shift>V", "<Primary><Alt>V"]);
+
+		EraseSelection = new Command (
+			"eraseselection",
+			Translations.GetString ("Erase Selection"),
+			null,
+			Resources.Icons.EditSelectionErase,
+			shortcuts: ["Delete"]);
+
+		FillSelection = new Command (
+			"fillselection",
+			Translations.GetString ("Fill Selection"),
+			null,
+			Resources.Icons.EditSelectionFill,
+			shortcuts: ["BackSpace"]);
+
+		InvertSelection = new Command (
+			"invertselection",
+			Translations.GetString ("Invert Selection"),
+			null,
+			Resources.Icons.EditSelectionFill,
+			shortcuts: ["<Primary>I"]);
+
+		OffsetSelection = new Command (
+			"offsetselection",
+			Translations.GetString ("Offset Selection"),
+			null,
+			Resources.Icons.EditSelectionOffset,
+			shortcuts: ["<Primary><Shift>O"]);
+
+		SelectAll = new Command (
+			"selectall",
+			Translations.GetString ("Select All"),
+			null,
+			Resources.StandardIcons.EditSelectAll,
+			shortcuts: ["<Primary>A"]);
+
+		Deselect = new Command (
+			"deselect",
+			Translations.GetString ("Deselect All"),
+			null,
+			Resources.Icons.EditSelectionNone,
+			shortcuts: ["<Primary><Shift>A", "<Ctrl>D"]);
+
+		LoadPalette = new Command (
+			"loadpalette",
+			Translations.GetString ("Open..."),
+			null,
+			Resources.StandardIcons.DocumentOpen);
+
+		SavePalette = new Command (
+			"savepalette",
+			Translations.GetString ("Save As..."),
+			null,
+			Resources.StandardIcons.DocumentSave);
+
+		ResetPalette = new Command (
+			"resetpalette",
+			Translations.GetString ("Reset to Default"),
+			null,
+			Resources.StandardIcons.DocumentRevert);
+
+		ResizePalette = new Command (
+			"resizepalette",
+			Translations.GetString ("Set Number of Colors"),
+			null,
+			Resources.Icons.ImageResize);
 
 		Undo.Sensitive = false;
 		Redo.Sensitive = false;
@@ -95,7 +200,6 @@ public sealed class EditActions
 		this.workspace = workspace;
 	}
 
-	#region Initialization
 	public void RegisterActions (Gtk.Application app, Gio.Menu menu)
 	{
 		Gio.Menu paste_section = Gio.Menu.New ();
@@ -132,25 +236,29 @@ public sealed class EditActions
 		menu.AppendSection (null, palette_section);
 		menu.AppendSubmenu (Translations.GetString ("Palette"), palette_menu);
 
-		app.AddAccelAction (Undo, "<Primary>Z");
-		app.AddAccelAction (Redo, ["<Primary><Shift>Z", "<Ctrl>Y"]);
-		app.AddAccelAction (Cut, "<Primary>X");
-		app.AddAccelAction (Copy, "<Primary>C");
-		app.AddAccelAction (CopyMerged, "<Primary><Shift>C");
-		app.AddAccelAction (Paste, "<Primary>V");
-		app.AddAccelAction (PasteIntoNewLayer, "<Primary><Shift>V");
-		// Note: <Ctrl><Alt>V shortcut doesn't seem to work on Windows & macOS (bug 2047921). 
-		app.AddAccelAction (PasteIntoNewImage, ["<Shift>V", "<Primary><Alt>V"]);
-		app.AddAccelAction (SelectAll, "<Primary>A");
-		app.AddAccelAction (Deselect, ["<Primary><Shift>A", "<Ctrl>D"]);
-		app.AddAccelAction (EraseSelection, "Delete");
-		app.AddAccelAction (FillSelection, "BackSpace");
-		app.AddAccelAction (InvertSelection, "<Primary>I");
-		app.AddAccelAction (OffsetSelection, "<Primary><Shift>O");
-		app.AddAction (LoadPalette);
-		app.AddAction (SavePalette);
-		app.AddAction (ResetPalette);
-		app.AddAction (ResizePalette);
+		app.AddCommands ([
+
+			Undo,
+			Redo,
+
+			Cut,
+			Copy,
+			CopyMerged,
+			Paste,
+			PasteIntoNewLayer,
+			PasteIntoNewImage,
+
+			SelectAll,
+			Deselect,
+
+			EraseSelection,
+			FillSelection,
+			InvertSelection,
+			OffsetSelection,
+			LoadPalette,
+			SavePalette,
+			ResetPalette,
+			ResizePalette]);
 	}
 
 	public void CreateHistoryWindowToolBar (Gtk.Box toolbar)
@@ -190,8 +298,6 @@ public sealed class EditActions
 		};
 	}
 
-	#endregion
-
 	#region Action Handlers
 	private void HandlePintaCoreActionsEditFillSelectionActivated (object sender, EventArgs e)
 	{
@@ -227,6 +333,7 @@ public sealed class EditActions
 		tools.Commit ();
 
 		SelectionHistoryItem hist = new (
+			workspace,
 			Resources.StandardIcons.EditSelectAll,
 			Translations.GetString ("Select All"));
 
@@ -272,6 +379,7 @@ public sealed class EditActions
 		tools.Commit ();
 
 		SelectionHistoryItem hist = new (
+			workspace,
 			Resources.Icons.EditSelectionNone,
 			Translations.GetString ("Deselect"));
 
@@ -286,51 +394,75 @@ public sealed class EditActions
 	private void HandlerPintaCoreActionsEditCopyActivated (object sender, EventArgs e)
 	{
 		Document doc = workspace.ActiveDocument;
-
 		Gdk.Clipboard cb = GdkExtensions.GetDefaultClipboard ();
-
 		if (tools.CurrentTool?.DoHandleCopy (doc, cb) == true)
 			return;
 
 		tools.Commit ();
 
-		ImageSurface src = doc.Layers.GetClippedLayer (doc.Layers.CurrentUserLayerIndex);
-
-		RectangleI rect = doc.GetSelectedBounds (true);
-		if (rect.IsEmpty)
-			return;
-
-		ImageSurface dest = CairoExtensions.CreateImageSurface (Format.Argb32, rect.Width, rect.Height);
-
-		using Context g = new (dest);
-
-		g.SetSourceSurface (src, -rect.X, -rect.Y);
-		g.Paint ();
-
-		cb.SetImage (dest);
+		CopyLayersToClipboard (doc, doc.Layers.CurrentUserLayer.GetLayersToPaint (), cb);
 	}
 
 	private void HandlerPintaCoreActionsEditCopyMergedActivated (object sender, EventArgs e)
 	{
-		Gdk.Clipboard cb = GdkExtensions.GetDefaultClipboard ();
-		Document doc = workspace.ActiveDocument;
-
 		tools.Commit ();
 
-		// Get our merged ("flattened") image
-		ImageSurface src = doc.GetFlattenedImage (/* clip_to_selection */ true);
+		Document doc = workspace.ActiveDocument;
+		Gdk.Clipboard cb = GdkExtensions.GetDefaultClipboard ();
+		CopyLayersToClipboard (doc, doc.Layers.GetLayersToPaint (), cb);
+	}
+
+	private static void CopyLayersToClipboard (Document doc, IEnumerable<Layer> layers, Gdk.Clipboard clipboard)
+	{
 		RectangleI rect = doc.GetSelectedBounds (true);
+		if (rect.IsEmpty)
+			return;
 
-		// Copy it to a correctly sized surface 
-		ImageSurface dest = CairoExtensions.CreateImageSurface (Format.Argb32, rect.Width, rect.Height);
-
+		using ImageSurface dest = CairoExtensions.CreateImageSurface (Format.Argb32, rect.Width, rect.Height);
 		using Context g = new (dest);
 
-		g.SetSourceSurface (src, -rect.X, -rect.Y);
-		g.Paint ();
+		// Move the selected region to the upper left of the target surface, and clip to the original selection.
+		g.Translate (-rect.X, -rect.Y);
+		doc.Selection.Clip (g);
 
-		// Give it to the clipboard
-		cb.SetImage (dest);
+		foreach (Layer layer in layers) {
+			layer.Draw (g);
+		}
+
+		CopyImageToClipboard (clipboard, dest, new PointI (rect.X, rect.Y), doc.Selection);
+	}
+
+	/// <summary>
+	/// Copy an image to the clipboard.
+	/// This records two content providers: one with the image (equivalent to Clipboard.SetTexture()), and
+	/// one storing additional custom data that Pinta can check for when pasting.
+	/// </summary>
+	private static void CopyImageToClipboard (Gdk.Clipboard clipboard, ImageSurface image, PointI srcPos, DocumentSelection selection)
+	{
+		Gdk.Texture texture = image.ToTexture ();
+
+		ClipboardImageMetadata customImageMetadata = ClipboardImageMetadata.NewWithProperties ([]);
+		// Store the original position so we can later paste at the same location,
+		// e.g. to cut and paste into a different layer.
+		customImageMetadata.Position = srcPos;
+		// Store the original selection so we can paste with the correct mask, e.g. if an ellipse
+		// selection was used.
+		customImageMetadata.Selection = selection.Clone ();
+
+		// This is equivalent to gdk_clipboard_set_texture(), and will copy the image to the clipboard
+		// with suitable MIME types etc.
+		GObject.Value textureValue = new (Gdk.Texture.GetGType ());
+		textureValue.SetObject (texture);
+		Gdk.ContentProvider textureProvider = Gdk.ContentProvider.NewForValue (textureValue);
+
+		// Wrap our custom data in a content provider.
+		GObject.Value customDataValue = new (ClipboardImageMetadata.GetGType ());
+		customDataValue.SetObject (customImageMetadata);
+		Gdk.ContentProvider customProvider = Gdk.ContentProvider.NewForValue (customDataValue);
+
+		// Combine the two providers and add it to the clipboard.
+		clipboard.SetContent (
+			GdkExtensions.CreateContentProviderUnion ([textureProvider, customProvider]));
 	}
 
 	private void HandlerPintaCoreActionsEditCutActivated (object sender, EventArgs e)
@@ -377,6 +509,7 @@ public sealed class EditActions
 
 	private async void HandlerPintaCoreActionsEditLoadPaletteActivated (object sender, EventArgs e)
 	{
+
 		using Gtk.FileFilter palettesFilter = CreatePalettesFilter ();
 		using Gtk.FileFilter catchAllFilter = CreateCatchAllFilter ();
 
@@ -396,7 +529,21 @@ public sealed class EditActions
 			return;
 
 		last_palette_dir = choice.GetParent ();
-		palette.CurrentPalette.Load (palette_formats, choice);
+
+		try {
+			palette.CurrentPalette.Load (palette_formats, choice);
+
+		} catch (PaletteLoadException ex) {
+
+			var parent = chrome.MainWindow;
+
+			await chrome.ShowUnsupportedFormatDialog (
+				parent,
+				palette_formats.Formats,
+				ex.FileName,
+				Translations.GetString ("Unsupported palette format"),
+				ex.Message);
+		}
 	}
 
 	private void HandlerPintaCoreActionsEditSavePaletteActivated (object sender, EventArgs e)
@@ -489,6 +636,7 @@ public sealed class EditActions
 		doc.Layers.ToolLayer.Clear ();
 
 		SelectionHistoryItem historyItem = new (
+			workspace,
 			Resources.Icons.EditSelectionInvert,
 			Translations.GetString ("Invert Selection"));
 
@@ -502,14 +650,41 @@ public sealed class EditActions
 
 	private void WorkspaceActiveDocumentChanged (object? sender, EventArgs e)
 	{
-		if (!workspace.HasOpenDocuments) {
-			Undo.Sensitive = false;
-			Redo.Sensitive = false;
-			return;
+		if (active_document != null) {
+			active_document.History.HistoryItemAdded -= OnDocumentHistoryChanged;
+			active_document.History.ActionRedone -= OnDocumentHistoryChanged;
+			active_document.History.ActionUndone -= OnDocumentHistoryChanged;
 		}
 
-		Redo.Sensitive = workspace.ActiveWorkspace.History.CanRedo;
-		Undo.Sensitive = workspace.ActiveWorkspace.History.CanUndo;
+		active_document = workspace.ActiveDocumentOrDefault;
+
+		// Register event handlers for the new document to update the undo/redo state.
+		if (active_document != null) {
+			active_document.History.HistoryItemAdded += OnDocumentHistoryChanged;
+			active_document.History.ActionRedone += OnDocumentHistoryChanged;
+			active_document.History.ActionUndone += OnDocumentHistoryChanged;
+		}
+
+		// Force an update of the undo/redo state after switching documents.
+		UpdateUndoRedoActions ();
 	}
+
+	private void OnDocumentHistoryChanged (object? sender, EventArgs e)
+	{
+		UpdateUndoRedoActions ();
+	}
+
+	private void UpdateUndoRedoActions ()
+	{
+		if (active_document != null) {
+			Redo.Sensitive = active_document.Workspace.History.CanRedo;
+			Undo.Sensitive = active_document.Workspace.History.CanUndo;
+		} else {
+			Redo.Sensitive = false;
+			Undo.Sensitive = false;
+		}
+
+	}
+
 	#endregion
 }

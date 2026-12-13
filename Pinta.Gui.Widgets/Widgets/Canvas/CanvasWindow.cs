@@ -25,105 +25,211 @@
 // THE SOFTWARE.
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using Pinta.Core;
 using Pinta.Gui.Widgets;
 
 namespace Pinta;
 
-public sealed class CanvasWindow : Gtk.Grid
+[GObject.Subclass<Gtk.Grid>]
+public sealed partial class CanvasWindow
 {
-	private readonly WorkspaceManager workspace;
-	private readonly Document document;
+	private Document document = null!; // NRT - set by factory method.
+	private ChromeManager chrome = null!;
+	private ToolManager tools = null!;
 
-	private readonly Ruler horizontal_ruler;
-	private readonly Ruler vertical_ruler;
-	private readonly Gtk.ScrolledWindow scrolled_window;
-	private readonly Gtk.EventControllerMotion motion_controller;
-	private readonly Gtk.GestureZoom gesture_zoom;
+	private PintaCanvas canvas;
+	private Ruler horizontal_ruler;
+	private Ruler vertical_ruler;
+	private Gtk.ScrolledWindow scrolled_window;
+	private Gtk.Widget? horizontal_scrollbar;
+	private Gtk.Widget? vertical_scrollbar;
+	private Gtk.EventControllerMotion motion_controller;
+	private Gtk.GestureDrag drag_controller;
+	private Gtk.GestureZoom gesture_zoom;
 
-	private PointD current_window_pos = PointD.Zero;
 	private PointD current_canvas_pos = PointD.Zero;
 	private double cumulative_zoom_amount;
 	private double last_scale_delta;
 
-	private const double ZoomThresholdScroll = 1.25;
-	private const double ZoomThresholdPinch = 0.15;
+	private const double ZOOM_THRESHOLD_SCROLL = 1.25;
+	private const double ZOOM_THRESHOLD_PINCH = 0.15;
 
-	public PintaCanvas Canvas { get; }
+	public Gtk.Widget Canvas { get { return canvas; } }
 
-	public CanvasWindow (
-		WorkspaceManager workspace,
-		Document document,
-		ICanvasGridService canvasGrid)
+	[MemberNotNull (nameof (canvas))]
+	[MemberNotNull (nameof (horizontal_ruler), nameof (vertical_ruler))]
+	[MemberNotNull (nameof (scrolled_window), nameof (horizontal_scrollbar), nameof (vertical_scrollbar))]
+	[MemberNotNull (nameof (motion_controller), nameof (drag_controller), nameof (gesture_zoom))]
+	partial void Initialize ()
 	{
-		this.workspace = workspace;
-		this.document = document;
+		Gtk.GestureZoom gestureZoom = Gtk.GestureZoom.New ();
+		gestureZoom.SetPropagationPhase (Gtk.PropagationPhase.Bubble);
+		gestureZoom.OnScaleChanged += HandleGestureZoomScaleChanged;
+		gestureZoom.OnEnd += (_, _) => cumulative_zoom_amount = last_scale_delta = 0;
+		gestureZoom.OnCancel += (_, _) => cumulative_zoom_amount = last_scale_delta = 0;
 
-		ColumnHomogeneous = false;
-		RowHomogeneous = false;
+		Gtk.EventControllerScroll scrollController = Gtk.EventControllerScroll.New (Gtk.EventControllerScrollFlags.BothAxes); // Both axes must be captured so the zoom gesture can cancel them
+		scrollController.OnScroll += HandleScrollEvent;
+		scrollController.OnDecelerate += (_, _) => gestureZoom.IsActive (); // Cancel scroll deceleration when zooming
 
-		scrolled_window = new Gtk.ScrolledWindow ();
+		PintaCanvas canvas = PintaCanvas.New ();
+		// For CSS: add a drop shadow outline to the canvas to give it a clear border
+		// when the image is close to the background color.
+		canvas.Name = "canvas";
 
-		gesture_zoom = Gtk.GestureZoom.New ();
-		gesture_zoom.SetPropagationPhase (Gtk.PropagationPhase.Bubble);
-		gesture_zoom.OnScaleChanged += HandleGestureZoomScaleChanged;
-		gesture_zoom.OnEnd += (_, _) => cumulative_zoom_amount = last_scale_delta = 0;
-		gesture_zoom.OnCancel += (_, _) => cumulative_zoom_amount = last_scale_delta = 0;
+		Gtk.Viewport viewPort = Gtk.Viewport.New (null, null);
+		viewPort.AddController (scrollController);
+		viewPort.Child = canvas;
 
-		AddController (gesture_zoom);
+		// Use the drag gesture to forward a sequence of mouse press -> move -> release events to the current tool.
+		// This is more reliable than using just a click gesture in combination with the move controller (see bug #1456)
+		// Note that we attach this to the root canvas widget, not the canvas, so that it can receive drags that start outside the canvas.
+		Gtk.GestureDrag dragController = Gtk.GestureDrag.New ();
+		dragController.SetButton (0); // Listen for all mouse buttons.
+		dragController.OnDragBegin += OnDragBegin;
+		dragController.OnDragUpdate += OnDragUpdate;
+		dragController.OnDragEnd += OnDragEnd;
 
-		Gtk.Viewport vp = new ();
+		Gtk.ScrolledWindow scrolledWindow = Gtk.ScrolledWindow.New ();
+		scrolledWindow.Hexpand = true;
+		scrolledWindow.Vexpand = true;
+		scrolledWindow.Child = viewPort;
 
-		var scroll_controller = Gtk.EventControllerScroll.New (Gtk.EventControllerScrollFlags.BothAxes); // Both axes must be captured so the zoom gesture can cancel them
-		scroll_controller.OnScroll += HandleScrollEvent;
-		scroll_controller.OnDecelerate += (_, _) => gesture_zoom.IsActive (); // Cancel scroll deceleration when zooming
-		vp.AddController (scroll_controller);
+		Ruler horizontalRuler = Ruler.New (Gtk.Orientation.Horizontal);
+		horizontalRuler.Metric = MetricType.Pixels;
+		horizontalRuler.Visible = false;
+
+		Ruler verticalRuler = Ruler.New (Gtk.Orientation.Vertical);
+		verticalRuler.Metric = MetricType.Pixels;
+		verticalRuler.Visible = false;
+
+		Gtk.EventControllerMotion motionController = Gtk.EventControllerMotion.New ();
+		motionController.OnMotion += HandleMotion;
+
+		// --- Initialization (Gtk.Widget)
 
 		// The mouse handler in PintaCanvas grabs focus away from toolbar widgets, along
 		// with DocumentWorkpace.GrabFocusToCanvas()
 		Focusable = true;
-		Canvas = new PintaCanvas (this, document, canvasGrid) { Name = "canvas" };
 
-		// Rulers
-		horizontal_ruler = new Ruler (Gtk.Orientation.Horizontal) { Metric = MetricType.Pixels };
+		AddController (gestureZoom);
+		AddController (dragController);
+		AddController (motionController);
 
-		Attach (horizontal_ruler, 1, 0, 1, 1);
+		// --- Initialization (Gtk.Grid)
 
-		vertical_ruler = new Ruler (Gtk.Orientation.Vertical) { Metric = MetricType.Pixels };
+		ColumnHomogeneous = false;
+		RowHomogeneous = false;
 
-		Attach (vertical_ruler, 0, 1, 1, 1);
+		Attach (horizontalRuler, 1, 0, 1, 1);
+		Attach (verticalRuler, 0, 1, 1, 1);
+		Attach (scrolledWindow, 1, 1, 1, 1);
 
-		scrolled_window.Hexpand = true;
-		scrolled_window.Vexpand = true;
-		Attach (scrolled_window, 1, 1, 1, 1);
+		// --- References to keep
 
-		scrolled_window.Child = vp;
-		vp.Child = Canvas;
+		this.canvas = canvas;
 
-		horizontal_ruler.Visible = false;
-		vertical_ruler.Visible = false;
+		scrolled_window = scrolledWindow;
+		gesture_zoom = gestureZoom;
+		horizontal_ruler = horizontalRuler;
+		vertical_ruler = verticalRuler;
+		motion_controller = motionController;
+		drag_controller = dragController;
+		horizontal_scrollbar = scrolledWindow.GetHscrollbar ();
+		vertical_scrollbar = scrolledWindow.GetVscrollbar ();
 
-		scrolled_window.Hadjustment!.OnValueChanged += UpdateRulerRange;
-		scrolled_window.Vadjustment!.OnValueChanged += UpdateRulerRange;
+		// --- Further initialization
+
+		// Update the ruler when the horizontal or vertical size has changed.
+		// This can happen either from the canvas size changing (e.g. zooming),
+		// or when the window is resized and the scroll area's size changes.
+		scrolledWindow.Hadjustment!.OnChanged += UpdateRulerRange;
+		scrolledWindow.Vadjustment!.OnChanged += UpdateRulerRange;
+
+		// Update the ruler when scrolling around.
+		scrolledWindow.Hadjustment!.OnValueChanged += UpdateRulerRange;
+		scrolledWindow.Vadjustment!.OnValueChanged += UpdateRulerRange;
+	}
+
+	private void Configure (
+		ChromeManager chrome,
+		ToolManager tools,
+		Document document,
+		ICanvasGridService canvasGrid,
+		ISettingsService settings)
+	{
+		canvas.Configure (tools, document, canvasGrid, settings);
+
+		// Also update if the view size changed without affecting the size of
+		// the canvas widget (e.g. when zoomed out and no scrollbars are required)
 		document.Workspace.ViewSizeChanged += UpdateRulerRange;
-		Canvas.OnResize += UpdateRulerRange;
+		document.SelectionChanged += UpdateRulerSelection;
 
-		motion_controller = Gtk.EventControllerMotion.New ();
-		motion_controller.OnMotion += (_, args) => {
-			if (!workspace.HasOpenDocuments)
-				return;
+		this.chrome = chrome;
+		this.tools = tools;
+		this.document = document;
+	}
 
-			current_window_pos = new PointD (args.X, args.Y);
-			// These coordinates are relative to our grid widget, so transform into the child image
-			// view's coordinates, and then to the canvas coordinates.
-			this.TranslateCoordinates (Canvas, current_window_pos, out PointD view_pos);
-			current_canvas_pos = workspace.ViewPointToCanvas (view_pos);
+	public static CanvasWindow New (
+		ChromeManager chrome,
+		ToolManager tools,
+		Document document,
+		ICanvasGridService canvasGrid,
+		ISettingsService settings)
+	{
+		CanvasWindow window = NewWithProperties ([]);
+		window.Configure (chrome, tools, document, canvasGrid, settings);
+		return window;
+	}
 
-			horizontal_ruler.Position = current_canvas_pos.X;
-			vertical_ruler.Position = current_canvas_pos.Y;
+	private void UpdateRulerSelection (object? sender, EventArgs e)
+	{
+		if (document.Selection.Visible) {
+			RectangleD bounds = document.Selection.GetBounds ();
+			var horizontalBounds = NumberRange.Create (bounds.Left, bounds.Left + bounds.Width);
+			var verticalBounds = NumberRange.Create (bounds.Top, bounds.Top + bounds.Height);
+			horizontal_ruler.SelectionBounds = horizontalBounds;
+			vertical_ruler.SelectionBounds = verticalBounds;
+		} else {
+			// If there's no selection, clear the highlight
+			horizontal_ruler.SelectionBounds = null;
+			vertical_ruler.SelectionBounds = null;
+		}
+	}
+
+	private void HandleMotion (
+		Gtk.EventControllerMotion controller,
+		Gtk.EventControllerMotion.MotionSignalArgs args)
+	{
+		PointD rootPoint = new (args.X, args.Y);
+
+		// These coordinates are relative to our grid widget, so transform into the child image
+		// view's coordinates, and then to the canvas coordinates.
+		this.TranslateCoordinates (Canvas, rootPoint, out PointD viewPos);
+
+		current_canvas_pos = document.Workspace.ViewPointToCanvas (viewPos);
+		horizontal_ruler.Position = current_canvas_pos.X;
+		vertical_ruler.Position = current_canvas_pos.Y;
+		UpdateScrollbarTargeting (viewPos);
+
+		// Forward mouse move events to the current tool when not dragging.
+		if (drag_controller.GetStartPoint (out _, out _))
+			return;
+
+		if (document.Workspace.PointInCanvas (current_canvas_pos))
+			chrome.LastCanvasCursorPoint = current_canvas_pos.ToInt ();
+
+		ToolMouseEventArgs tool_args = new () {
+			State = controller.GetCurrentEventState (),
+			MouseButton = MouseButton.None,
+			PointDouble = current_canvas_pos,
+			WindowPoint = viewPos,
+			RootPoint = rootPoint,
 		};
 
-		AddController (motion_controller);
+		tools.DoMouseMove (document, tool_args);
 	}
 
 	private void HandleGestureZoomScaleChanged (object? sender, EventArgs e)
@@ -135,7 +241,7 @@ public sealed class CanvasWindow : Gtk.Grid
 				cumulative_zoom_amount = 0; // Reset the counter if the user changes direction so that changing direction doesn't take extra movement
 
 			cumulative_zoom_amount += pinchDelta;
-			if (cumulative_zoom_amount <= -ZoomThresholdPinch) {
+			if (cumulative_zoom_amount <= -ZOOM_THRESHOLD_PINCH) {
 				document.Workspace.ZoomOutAroundCanvasPoint (current_canvas_pos);
 				cumulative_zoom_amount = 0;
 			}
@@ -144,16 +250,13 @@ public sealed class CanvasWindow : Gtk.Grid
 				cumulative_zoom_amount = 0;
 
 			cumulative_zoom_amount += pinchDelta;
-			if (cumulative_zoom_amount >= ZoomThresholdPinch) {
+			if (cumulative_zoom_amount >= ZOOM_THRESHOLD_PINCH) {
 				document.Workspace.ZoomInAroundCanvasPoint (current_canvas_pos);
 				cumulative_zoom_amount = 0;
 			}
 		}
 		last_scale_delta = gesture_zoom.GetScaleDelta () - 1;
 	}
-
-	public PointD WindowMousePosition
-		=> current_window_pos;
 
 	public bool IsMouseOnCanvas
 		=> motion_controller.ContainsPointer;
@@ -184,27 +287,32 @@ public sealed class CanvasWindow : Gtk.Grid
 		if (scrolled_window.Hadjustment == null || scrolled_window.Vadjustment == null)
 			return;
 
-		if (workspace.HasOpenDocuments) {
+		DocumentWorkspace workspace = document.Workspace;
 
-			if (workspace.Offset.X > 0) {
-				lower = lower with { X = -workspace.Offset.X / workspace.Scale };
-				upper = upper with { X = workspace.ImageSize.Width - lower.X };
-			} else {
-				lower = lower with { X = scrolled_window.Hadjustment.Value / workspace.Scale };
-				upper = upper with { X = (scrolled_window.Hadjustment.Value + scrolled_window.Hadjustment.PageSize) / workspace.Scale };
-			}
+		Gtk.Widget viewport = scrolled_window.Child!;
+		Size viewSize = workspace.ViewSize;
+		PointD offset = new (
+			(viewport.GetAllocatedWidth () - viewSize.Width) / 2,
+			(viewport.GetAllocatedHeight () - viewSize.Height) / 2);
 
-			if (workspace.Offset.Y > 0) {
-				lower = lower with { Y = -workspace.Offset.Y / workspace.Scale };
-				upper = upper with { Y = workspace.ImageSize.Height - lower.Y };
-			} else {
-				lower = lower with { Y = scrolled_window.Vadjustment.Value / workspace.Scale };
-				upper = upper with { Y = (scrolled_window.Vadjustment.Value + scrolled_window.Vadjustment.PageSize) / workspace.Scale };
-			}
+		if (offset.X > 0) {
+			lower = lower with { X = -offset.X / workspace.Scale };
+			upper = upper with { X = document.ImageSize.Width - lower.X };
+		} else {
+			lower = lower with { X = scrolled_window.Hadjustment.Value / workspace.Scale };
+			upper = upper with { X = (scrolled_window.Hadjustment.Value + scrolled_window.Hadjustment.PageSize) / workspace.Scale };
 		}
 
-		horizontal_ruler.SetRange (lower.X, upper.X);
-		vertical_ruler.SetRange (lower.Y, upper.Y);
+		if (offset.Y > 0) {
+			lower = lower with { Y = -offset.Y / workspace.Scale };
+			upper = upper with { Y = document.ImageSize.Height - lower.Y };
+		} else {
+			lower = lower with { Y = scrolled_window.Vadjustment.Value / workspace.Scale };
+			upper = upper with { Y = (scrolled_window.Vadjustment.Value + scrolled_window.Vadjustment.PageSize) / workspace.Scale };
+		}
+
+		horizontal_ruler.RulerRange = new (lower.X, upper.X);
+		vertical_ruler.RulerRange = new (lower.Y, upper.Y);
 	}
 
 	private bool HandleScrollEvent (
@@ -236,7 +344,7 @@ public sealed class CanvasWindow : Gtk.Grid
 				cumulative_zoom_amount = 0;
 
 			cumulative_zoom_amount += args.Dy;
-			if (cumulative_zoom_amount <= -ZoomThresholdScroll) {
+			if (cumulative_zoom_amount <= -ZOOM_THRESHOLD_SCROLL) {
 				document.Workspace.ZoomInAroundCanvasPoint (current_canvas_pos);
 				cumulative_zoom_amount = 0;
 			}
@@ -246,7 +354,7 @@ public sealed class CanvasWindow : Gtk.Grid
 				cumulative_zoom_amount = 0;
 
 			cumulative_zoom_amount += args.Dy;
-			if (cumulative_zoom_amount >= ZoomThresholdScroll) {
+			if (cumulative_zoom_amount >= ZOOM_THRESHOLD_SCROLL) {
 				document.Workspace.ZoomOutAroundCanvasPoint (current_canvas_pos);
 				cumulative_zoom_amount = 0;
 			}
@@ -254,5 +362,117 @@ public sealed class CanvasWindow : Gtk.Grid
 		}
 
 		return true;
+	}
+
+	private void OnDragBegin (Gtk.GestureDrag gesture, Gtk.GestureDrag.DragBeginSignalArgs args)
+	{
+		// A mouse click on the canvas should grab focus away from any toolbar widgets, etc
+		// Using the root canvas widget works best - if the drawing area is given focus, the scroll
+		// widget jumps back to the origin.
+		GrabFocus ();
+
+		// Note: if we ever regain support for docking multiple canvas
+		// widgets side by side (like Pinta 1.7 could), a mouse click should switch
+		// the active document to this document.
+
+		// Send the mouse press event to the current tool.
+		// Translate coordinates to the canvas widget.
+		PointD rootPoint = new (args.StartX, args.StartY);
+		this.TranslateCoordinates (Canvas, rootPoint, out PointD viewPoint);
+		PointD canvasPoint = document.Workspace.ViewPointToCanvas (viewPoint);
+
+		ToolMouseEventArgs tool_args = new () {
+			State = gesture.GetCurrentEventState (),
+			MouseButton = gesture.GetCurrentMouseButton (),
+			PointDouble = canvasPoint,
+			WindowPoint = viewPoint,
+			RootPoint = rootPoint,
+		};
+
+		tools.DoMouseDown (document, tool_args);
+	}
+
+	private void OnDragUpdate (Gtk.GestureDrag gesture, Gtk.GestureDrag.DragUpdateSignalArgs args)
+	{
+		gesture.GetStartPoint (out double startX, out double startY);
+		PointD rootPoint = new (startX + args.OffsetX, startY + args.OffsetY);
+
+		// Translate coordinates to the canvas widget.
+		this.TranslateCoordinates (Canvas, rootPoint, out PointD viewPoint);
+
+		current_canvas_pos = document.Workspace.ViewPointToCanvas (viewPoint);
+		if (document.Workspace.PointInCanvas (current_canvas_pos))
+			chrome.LastCanvasCursorPoint = current_canvas_pos.ToInt ();
+
+		// Send the mouse move event to the current tool.
+		ToolMouseEventArgs tool_args = new () {
+			State = gesture.GetCurrentEventState (),
+			MouseButton = gesture.GetCurrentMouseButton (),
+			PointDouble = current_canvas_pos,
+			WindowPoint = viewPoint,
+			RootPoint = rootPoint,
+		};
+
+		tools.DoMouseMove (document, tool_args);
+	}
+
+	private void OnDragEnd (Gtk.GestureDrag gesture, Gtk.GestureDrag.DragEndSignalArgs args)
+	{
+		gesture.GetStartPoint (out double startX, out double startY);
+		PointD rootPoint = new (startX + args.OffsetX, startY + args.OffsetY);
+
+		// Translate coordinates to the canvas widget.
+		this.TranslateCoordinates (Canvas, rootPoint, out PointD viewPoint);
+		PointD canvasPoint = document.Workspace.ViewPointToCanvas (viewPoint);
+
+		// Send the mouse release event to the current tool.
+		ToolMouseEventArgs tool_args = new () {
+			State = gesture.GetCurrentEventState (),
+			MouseButton = gesture.GetCurrentMouseButton (),
+			PointDouble = canvasPoint,
+			WindowPoint = viewPoint,
+			RootPoint = rootPoint,
+		};
+
+		tools.DoMouseUp (document, tool_args);
+	}
+
+	public bool DoKeyPressEvent (
+		Gtk.EventControllerKey controller,
+		Gtk.EventControllerKey.KeyPressedSignalArgs args)
+	{
+		// Give the current tool a chance to handle the key press
+		ToolKeyEventArgs tool_args = new () {
+			Event = controller.GetCurrentEvent (),
+			Key = args.GetKey (),
+			State = args.State,
+		};
+
+		return tools.DoKeyDown (document, tool_args);
+	}
+
+	public bool DoKeyReleaseEvent (
+		Gtk.EventControllerKey controller,
+		Gtk.EventControllerKey.KeyReleasedSignalArgs args)
+	{
+		ToolKeyEventArgs tool_args = new () {
+			Event = controller.GetCurrentEvent (),
+			Key = args.GetKey (),
+			State = args.State,
+		};
+
+		return tools.DoKeyUp (document, tool_args);
+	}
+
+	private void UpdateScrollbarTargeting (PointD? viewPos = null)
+	{
+		bool canTarget = viewPos is null
+			|| tools.CurrentTool?.Handles.Any (h => h.Active && h.ContainsPoint (viewPos.Value)) != true;
+
+		if (horizontal_scrollbar is not null)
+			horizontal_scrollbar.CanTarget = canTarget;
+
+		if (vertical_scrollbar is not null)
+			vertical_scrollbar.CanTarget = canTarget;
 	}
 }

@@ -1,21 +1,21 @@
-// 
+//
 // SelectTool.cs
-//  
+//
 // Author:
 //       Jonathan Pobst <monkey@jpobst.com>
-// 
+//
 // Copyright (c) 2010 Jonathan Pobst
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -26,9 +26,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Gdk;
-using Gtk;
 using Pinta.Core;
 
 namespace Pinta.Tools;
@@ -38,117 +35,132 @@ public abstract class SelectTool : BaseTool
 	private readonly IToolService tools;
 	private readonly IWorkspaceService workspace;
 
-	private bool is_drawing = false;
-	private PointD shape_origin;
-	private PointD reset_origin;
-	private PointD shape_end;
-	private RectangleI last_dirty;
-	private SelectionHistoryItem? hist;
-	private CombineMode combine_mode;
-
-	private readonly MoveHandle[] handles = new MoveHandle[8];
-	private int? active_handle;
+	private SelectionHistoryItem? hist = default;
+	private CombineMode combine_mode = default;
+	private Gtk.Separator? mode_sep;
+	private ToolBarDropDownButton? auto_scroll_button;
 
 	public override Gdk.Key ShortcutKey => new (Gdk.Constants.KEY_S);
+	public override bool IsSelectionTool => true;
 	protected override bool ShowAntialiasingButton => false;
-	public override IEnumerable<MoveHandle> Handles => handles;
+	private bool IsAutoScroll => AutoScrollButton.SelectedItem.GetTagOrDefault (true);
+	private readonly RectangleHandle handle;
+	public override IEnumerable<IToolHandle> Handles => [handle];
 
 	public SelectTool (IServiceProvider services) : base (services)
 	{
 		tools = services.GetService<IToolService> ();
 		workspace = services.GetService<IWorkspaceService> ();
 
-		handles[0] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeNW) };
-		handles[1] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeSW) };
-		handles[2] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeNE) };
-		handles[3] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeSE) };
-		handles[4] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeW) };
-		handles[5] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeN) };
-		handles[6] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeE) };
-		handles[7] = new MoveHandle { Cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.ResizeS) };
+		handle = new (workspace) { InvertIfNegative = true };
 
 		workspace.SelectionChanged += AfterSelectionChange;
 	}
 
 	protected abstract void DrawShape (Document document, RectangleD r, Layer l);
 
-	protected override void OnBuildToolBar (Box tb)
+	protected override void OnBuildToolBar (Gtk.Box tb)
 	{
 		base.OnBuildToolBar (tb);
-
 		workspace.SelectionHandler.BuildToolbar (tb, Settings);
+
+		tb.Append (Separator);
+
+		tb.Append (AutoScrollButton);
+	}
+
+	private static PointD AdjustMousePosition (Document document, in PointD position)
+	{
+		double x = Math.Round (Math.Clamp (position.X, 0, document.ImageSize.Width));
+		double y = Math.Round (Math.Clamp (position.Y, 0, document.ImageSize.Height));
+		return new (x, y);
 	}
 
 	protected override void OnMouseDown (Document document, ToolMouseEventArgs e)
 	{
 		// Ignore extra button clicks while drawing
-		if (is_drawing)
+		if (handle.IsDragging)
 			return;
 
-		hist = new SelectionHistoryItem (Icon, Name);
+		hist = new SelectionHistoryItem (workspace, Icon, Name);
 		hist.TakeSnapshot ();
 
-		reset_origin = e.WindowPoint;
-		active_handle = FindHandleIndexUnderPoint (e.WindowPoint);
+		if (handle.BeginDrag (e.PointDouble, document.ImageSize))
+			return;
 
-		if (!active_handle.HasValue) {
-			combine_mode = PintaCore.Workspace.SelectionHandler.DetermineCombineMode (e);
+		// Start drawing a new rectangle.
+		combine_mode = PintaCore.Workspace.SelectionHandler.DetermineCombineMode (e);
 
-			var x = Math.Round (Math.Clamp (e.PointDouble.X, 0, document.ImageSize.Width));
-			var y = Math.Round (Math.Clamp (e.PointDouble.Y, 0, document.ImageSize.Height));
-			shape_origin = new PointD (x, y);
+		PointD adjusted = AdjustMousePosition (document, e.PointDouble);
+		handle.Rectangle = new (adjusted.X, adjusted.Y, 0.0, 0.0);
 
-			document.PreviousSelection = document.Selection.Clone ();
-			document.Selection.SelectionPolygons.Clear ();
+		document.PreviousSelection = document.Selection.Clone ();
+		document.Selection.SelectionPolygons.Clear ();
 
-			// The bottom right corner should be selected.
-			active_handle = 3;
-		}
-
-		// Do a full redraw for modes that can wipe existing selections outside the rectangle being drawn.
-		if (combine_mode == CombineMode.Replace || combine_mode == CombineMode.Intersect) {
-			var size = document.ImageSize;
-			last_dirty = new RectangleI (0, 0, size.Width, size.Height);
-		}
-
-		is_drawing = true;
+		if (!handle.BeginDrag (adjusted, document.ImageSize))
+			throw new InvalidOperationException ("Should be able to start drawing a new rectangle!");
 	}
 
 	protected override void OnMouseMove (Document document, ToolMouseEventArgs e)
 	{
-		if (!is_drawing) {
-			UpdateCursor (document, e.WindowPoint);
+		if (!handle.IsDragging) {
+			UpdateCursor (e.WindowPoint);
 			return;
 		}
 
-		var x = Math.Round (Math.Clamp (e.PointDouble.X, 0, document.ImageSize.Width));
-		var y = Math.Round (Math.Clamp (e.PointDouble.Y, 0, document.ImageSize.Height));
+		PointD adjusted = AdjustMousePosition (document, e.PointDouble);
+		handle.UpdateDrag (adjusted, e.IsShiftPressed);
 
-		// Should always be true, set in OnMouseDown
-		if (active_handle.HasValue)
-			OnHandleMoved (active_handle.Value, x, y, e.IsShiftPressed);
+		ReDraw (document);
 
-		var dirty = ReDraw (document);
+		SelectionModeHandler.PerformSelectionMode (document, combine_mode, document.Selection.SelectionPolygons);
 
-		UpdateHandlePositions ();
+		if (!IsAutoScroll)
+			return;
 
-		if (document.Selection != null) {
-			SelectionModeHandler.PerformSelectionMode (document, combine_mode, document.Selection.SelectionPolygons);
-			document.Workspace.Invalidate (dirty.Union (last_dirty));
-		}
+		var view = (Gtk.Viewport) document.Workspace.Canvas.Parent!;
+		var h_adjust = view.GetHadjustment ()!.PageSize;
+		var v_adjust = view.GetVadjustment ()!.PageSize;
 
-		last_dirty = dirty;
+		//step of 10 pixels or of 1% of visible area, whichever is greater
+		int canvasStep = (int) Math.Max (10, h_adjust * 0.01);
+
+		PointI direction = default;
+		if (e.RootPoint.X < 0)
+			direction = new PointI (-canvasStep, 0); //move left
+		if (e.RootPoint.Y < 0)
+			direction = new PointI (0, -canvasStep); //move up
+		if (e.RootPoint.X > h_adjust)
+			direction = new PointI (canvasStep, 0); //move right
+		if (e.RootPoint.Y > v_adjust)
+			direction = new PointI (0, canvasStep); //move down
+
+		if (direction != default)
+			document.Workspace.ScrollCanvas (direction);
 	}
 
 	protected override void OnMouseUp (Document document, ToolMouseEventArgs e)
 	{
-		// If the user didn't move the mouse, they want to deselect
-		var tolerance = 0;
+		PointD adjusted = AdjustMousePosition (document, e.PointDouble);
+		if (handle.HasDragged (adjusted) && handle.Rectangle.Width > 0 && handle.Rectangle.Height > 0) {
+			ReDraw (document);
 
-		if (Math.Abs (reset_origin.X - e.WindowPoint.X) <= tolerance && Math.Abs (reset_origin.Y - e.WindowPoint.Y) <= tolerance) {
+			SelectionModeHandler.PerformSelectionMode (document, combine_mode, document.Selection.SelectionPolygons);
+
+			document.Selection.HandleBounds = handle.Rectangle;
+
+			if (hist != null) {
+				document.History.PushNewItem (hist);
+				hist = null;
+			}
+
+			handle.EndDrag ();
+		} else {
+			// If the user didn't move the mouse, they want to deselect
+
 			// Mark as being done interactive drawing before invoking the deselect action.
 			// This will allow AfterSelectionChanged() to clear the selection.
-			is_drawing = false;
+			handle.EndDrag ();
 
 			if (hist != null) {
 				// Roll back any changes made to the selection, e.g. in OnMouseDown().
@@ -158,29 +170,10 @@ public abstract class SelectTool : BaseTool
 			}
 
 			PintaCore.Actions.Edit.Deselect.Activate ();
-
-		} else {
-			var dirty = ReDraw (document);
-
-			if (document.Selection != null) {
-				SelectionModeHandler.PerformSelectionMode (document, combine_mode, document.Selection.SelectionPolygons);
-
-				document.Selection.Origin = shape_origin;
-				document.Selection.End = shape_end;
-				document.Workspace.Invalidate (last_dirty.Union (dirty));
-				last_dirty = dirty;
-			}
-			if (hist != null) {
-				document.History.PushNewItem (hist);
-				hist = null;
-			}
 		}
 
-		is_drawing = false;
-		active_handle = null;
-
 		// Update the mouse cursor.
-		UpdateCursor (document, e.WindowPoint);
+		UpdateCursor (e.WindowPoint);
 	}
 
 	protected override void OnActivated (Document? document)
@@ -189,9 +182,9 @@ public abstract class SelectTool : BaseTool
 
 		// When entering the tool, update the selection handles from the
 		// document's current selection.
-		if (document is not null) {
-			LoadFromDocument (document);
-		}
+		if (document is null) return;
+
+		LoadFromDocument (document);
 	}
 
 	protected override void OnSaveSettings (ISettingsService settings)
@@ -199,160 +192,34 @@ public abstract class SelectTool : BaseTool
 		base.OnSaveSettings (settings);
 
 		workspace.SelectionHandler.OnSaveSettings (settings);
-	}
 
-	private void OnHandleMoved (int handle, double x, double y, bool shift_pressed)
-	{
-		switch (handle) {
-			case 0:
-				shape_origin = new (x, y);
-				if (shift_pressed) {
-					if (shape_end.X - shape_origin.X <= shape_end.Y - shape_origin.Y)
-						shape_origin = shape_origin with { X = shape_end.X - shape_end.Y + shape_origin.Y };
-					else
-						shape_origin = shape_origin with { Y = shape_end.Y - shape_end.X + shape_origin.X };
-				}
-				break;
-			case 1:
-				shape_origin = shape_origin with { X = x };
-				shape_end = shape_end with { Y = y };
-				if (shift_pressed) {
-					if (shape_end.X - shape_origin.X <= shape_end.Y - shape_origin.Y)
-						shape_origin = shape_origin with { X = shape_end.X - shape_end.Y + shape_origin.Y };
-					else
-						shape_end = shape_end with { Y = shape_origin.Y + shape_end.X - shape_origin.X };
-				}
-				break;
-			case 2:
-				shape_end = shape_end with { X = x };
-				shape_origin = shape_origin with { Y = y };
-				if (shift_pressed) {
-					if (shape_end.X - shape_origin.X <= shape_end.Y - shape_origin.Y)
-						shape_end = shape_end with { X = shape_origin.X + shape_end.Y - shape_origin.Y };
-					else
-						shape_origin = shape_origin with { Y = shape_end.Y - shape_end.X + shape_origin.X };
-				}
-				break;
-			case 3:
-				shape_end = new (x, y);
-				if (shift_pressed) {
-					if (shape_end.X - shape_origin.X <= shape_end.Y - shape_origin.Y)
-						shape_end = shape_end with { X = shape_origin.X + shape_end.Y - shape_origin.Y };
-					else
-						shape_end = shape_end with { Y = shape_origin.Y + shape_end.X - shape_origin.X };
-				}
-				break;
-			case 4:
-				shape_origin = shape_origin with { X = x };
-				if (shift_pressed) {
-					var d = shape_end.X - shape_origin.X;
-					shape_origin = shape_origin with { Y = (shape_origin.Y + shape_end.Y - d) / 2 };
-					shape_end = shape_end with { Y = (shape_origin.Y + shape_end.Y + d) / 2 };
-				}
-				break;
-			case 5:
-				shape_origin = shape_origin with { Y = y };
-				if (shift_pressed) {
-					var d = shape_end.Y - shape_origin.Y;
-					shape_origin = shape_origin with { X = (shape_origin.X + shape_end.X - d) / 2 };
-					shape_end = shape_end with { X = (shape_origin.X + shape_end.X + d) / 2 };
-				}
-				break;
-			case 6:
-				shape_end = shape_end with { X = x };
-				if (shift_pressed) {
-					var d = shape_end.X - shape_origin.X;
-					shape_origin = shape_origin with { Y = (shape_origin.Y + shape_end.Y - d) / 2 };
-					shape_end = shape_end with { Y = (shape_origin.Y + shape_end.Y + d) / 2 };
-				}
-				break;
-			case 7:
-				shape_end = shape_end with { Y = y };
-				if (shift_pressed) {
-					var d = shape_end.Y - shape_origin.Y;
-					shape_origin = shape_origin with { X = (shape_origin.X + shape_end.X - d) / 2 };
-					shape_end = shape_end with { X = (shape_origin.X + shape_end.X + d) / 2 };
-				}
-				break;
-			default:
-				throw new ArgumentOutOfRangeException (nameof (handle));
+		if (auto_scroll_button is not null) {
+			settings.PutSetting (SettingNames.SELECTION_MODE, auto_scroll_button.SelectedIndex);
 		}
 	}
 
-	private void UpdateHandlePositions ()
-	{
-		RectangleI ComputeHandleBounds ()
-		{
-			// When loading a new document, we might get a selection change event
-			// before there is a canvas size / scale.
-			if (PintaCore.Workspace.CanvasSize.IsEmpty)
-				return RectangleI.Zero;
-
-			return MoveHandle.UnionInvalidateRects (handles);
-		}
-
-		var dirty = ComputeHandleBounds ();
-		handles[0].CanvasPosition = new PointD (shape_origin.X, shape_origin.Y);
-		handles[1].CanvasPosition = new PointD (shape_origin.X, shape_end.Y);
-		handles[2].CanvasPosition = new PointD (shape_end.X, shape_origin.Y);
-		handles[3].CanvasPosition = new PointD (shape_end.X, shape_end.Y);
-		handles[4].CanvasPosition = new PointD (shape_origin.X, (shape_origin.Y + shape_end.Y) / 2);
-		handles[5].CanvasPosition = new PointD ((shape_origin.X + shape_end.X) / 2, shape_origin.Y);
-		handles[6].CanvasPosition = new PointD (shape_end.X, (shape_origin.Y + shape_end.Y) / 2);
-		handles[7].CanvasPosition = new PointD ((shape_origin.X + shape_end.X) / 2, shape_end.Y);
-		dirty = dirty.Union (ComputeHandleBounds ());
-
-		// Repaint at the old and new handle positions.
-		PintaCore.Workspace.InvalidateWindowRect (dirty);
-	}
-
-	private RectangleI ReDraw (Document document)
+	private void ReDraw (Document document)
 	{
 		document.Selection.Visible = true;
+
 		ShowHandles (true);
 
-		var rect = CairoExtensions.PointsToRectangle (shape_origin, shape_end);
-
+		RectangleD rect = handle.Rectangle;
 		DrawShape (document, rect, document.Layers.SelectionLayer);
-
-		// Figure out a bounding box for everything that was drawn, and add a bit of padding.
-		var dirty = rect.ToInt ();
-		dirty = dirty.Inflated (2, 2);
-		return dirty;
 	}
 
 	private void ShowHandles (bool visible)
 	{
-		foreach (var handle in handles)
-			handle.Active = visible;
+		handle.Active = visible;
 	}
 
-	private MoveHandle? FindHandleUnderPoint (PointD window_point)
+	private void UpdateCursor (PointD viewPos)
 	{
-		return handles.FirstOrDefault (c => c.Active && c.ContainsPoint (window_point));
-	}
+		Gdk.Cursor? cursor = handle.Active ?
+			handle.GetCursorAtPoint (viewPos) :
+			null;
 
-	private int? FindHandleIndexUnderPoint (PointD window_point)
-	{
-		var handle = FindHandleUnderPoint (window_point);
-		if (handle is not null) {
-			return Array.IndexOf (handles, handle);
-		} else {
-			return null;
-		}
-	}
-
-	private void UpdateCursor (Document document, PointD window_point)
-	{
-		var active_handle = FindHandleUnderPoint (window_point);
-		if (active_handle is not null) {
-			SetCursor (active_handle.Cursor);
-			return;
-		}
-
-		if (CurrentCursor != DefaultCursor) {
-			SetCursor (DefaultCursor);
-		}
+		SetCursor (cursor ?? DefaultCursor);
 	}
 
 	protected override void OnAfterUndo (Document document)
@@ -369,7 +236,7 @@ public abstract class SelectTool : BaseTool
 
 	private void AfterSelectionChange (object? sender, EventArgs event_args)
 	{
-		if (is_drawing || !workspace.HasOpenDocuments)
+		if (handle.IsDragging || !workspace.HasOpenDocuments)
 			return;
 
 		// TODO: Try to remove this ActiveDocument call
@@ -381,14 +248,26 @@ public abstract class SelectTool : BaseTool
 	/// </summary>
 	private void LoadFromDocument (Document document)
 	{
-		var selection = document.Selection;
-		shape_origin = selection.Origin;
-		shape_end = selection.End;
-		ShowHandles (document.Selection.Visible);
+		DocumentSelection selection = document.Selection;
+		handle.Rectangle = selection.HandleBounds;
+		ShowHandles (document.Selection.Visible && tools.CurrentTool == this);
+	}
 
-		if (tools.CurrentTool == this) {
-			UpdateHandlePositions ();
-			document.Workspace.Invalidate ();
+	private Gtk.Separator Separator => mode_sep ??= GtkExtensions.CreateToolBarSeparator ();
+
+	private ToolBarDropDownButton AutoScrollButton {
+		get {
+			if (auto_scroll_button is null) {
+				auto_scroll_button ??= ToolBarDropDownButton.New ();
+
+				auto_scroll_button.AddItem (Translations.GetString ("Autoscroll On"), Pinta.Resources.Icons.EffectsBlursZoomBlur, true);
+				auto_scroll_button.AddItem (Translations.GetString ("Autoscroll Off"), Pinta.Resources.Icons.EffectsBlursUnfocus, false);
+
+				auto_scroll_button.SelectedIndex = Settings.GetSetting (SettingNames.SELECTION_MODE, 0);
+			}
+
+			return auto_scroll_button;
 		}
+
 	}
 }

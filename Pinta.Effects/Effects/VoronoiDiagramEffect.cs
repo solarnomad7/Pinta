@@ -6,7 +6,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using Cairo;
 using Pinta.Core;
-using Pinta.Gui.Widgets;
 
 namespace Pinta.Effects;
 
@@ -30,28 +29,27 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 	public VoronoiDiagramData Data
 		=> (VoronoiDiagramData) EffectData!; // NRT - Set in constructor
 
-	private readonly IChromeService chrome;
 	private readonly ILivePreview live_preview;
-	private readonly IWorkspaceService workspace;
 	public VoronoiDiagramEffect (IServiceProvider services)
 	{
-		chrome = services.GetService<IChromeService> ();
 		live_preview = services.GetService<ILivePreview> ();
-		workspace = services.GetService<IWorkspaceService> ();
 		EffectData = new VoronoiDiagramData ();
 	}
 
-	public override Task<bool> LaunchConfiguration ()
-		=> chrome.LaunchSimpleEffectDialog (this, workspace);
+	public override Task<bool> LaunchConfiguration (ILivePreviewSession session)
+		=> session.LaunchSimpleEffectDialog ();
 
 	private sealed record VoronoiSettings (
-		Size size,
-		ImmutableArray<PointD> controlPoints,
-		ImmutableArray<PointD> samplingLocations,
-		ImmutableArray<ColorBgra> colors,
-		Func<PointD, PointD, double> distanceCalculator);
+		Size CanvasSize,
+		ImmutableArray<PointD> ControlPoints,
+		ImmutableArray<PointD> SamplingOffsets,
+		ImmutableArray<ColorBgra> Colors,
+		Func<PointD, PointD, double> DistanceCalculatorFast,
+		bool ShowPoints,
+		double PointRadiusFast,
+		ColorBgra PointColor);
 
-	private VoronoiSettings CreateSettings (ImageSurface dst)
+	private VoronoiSettings CreateSettings (ImageSurface destination)
 	{
 		VoronoiDiagramData data = Data;
 
@@ -59,64 +57,73 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 
 		ColorSorting colorSorting = data.ColorSorting;
 
-		PointD locationOffset = new (0.5, 0.5);
+		IEnumerable<PointD> basePoints = SpatialPartition.CreateCellControlPoints (
+			roi,
+			Math.Min (data.NumberOfCells, roi.Width * roi.Height),
+			data.RandomPointLocations,
+			data.PointArrangement);
 
-		IEnumerable<PointI> basePoints = CreatePoints (roi, data.NumberOfCells, data.RandomPointLocations);
-		IEnumerable<PointI> pointCorners = SortPoints (basePoints, colorSorting).ToImmutableArray ();
-		ImmutableArray<PointD> controlPoints = pointCorners.Select (p => p.ToDouble () + locationOffset).ToImmutableArray ();
+		ImmutableArray<PointD> controlPoints = [.. SortPoints (basePoints, colorSorting)];
 
 		IEnumerable<ColorBgra> baseColors = CreateColors (controlPoints.Length, data.RandomColors);
 		IEnumerable<ColorBgra> positionSortedColors = SortColors (baseColors, colorSorting);
 		IEnumerable<ColorBgra> reversedSortingColors = data.ReverseColorSorting ? positionSortedColors.Reverse () : positionSortedColors;
 
 		return new (
-			size: dst.GetSize (),
-			controlPoints: controlPoints,
-			samplingLocations: CreateSamplingLocations (data.Quality),
-			colors: reversedSortingColors.ToImmutableArray (),
-			distanceCalculator: GetDistanceCalculator (data.DistanceMetric)
-		);
+			CanvasSize: destination.GetSize (),
+			ControlPoints: controlPoints,
+			SamplingOffsets: Sampling.CreateSamplingOffsets (data.Quality),
+			Colors: [.. reversedSortingColors],
+			DistanceCalculatorFast: SpatialPartition.GetFastDistanceCalculator (data.DistanceMetric),
+			ShowPoints: data.ShowPoints,
+			PointRadiusFast: SpatialPartition.AdjustDistanceThresholdFast (data.PointSize / 2.0, data.DistanceMetric),
+			PointColor: data.PointColor.ToColorBgra ());
 	}
 
-	protected override void Render (
-		ImageSurface src,
-		ImageSurface dst,
-		RectangleI roi)
+	protected override void Render (ImageSurface source, ImageSurface destination, RectangleI roi)
 	{
-		VoronoiSettings settings = CreateSettings (dst);
-		Span<ColorBgra> dst_data = dst.GetPixelData ();
-		foreach (var kvp in roi.GeneratePixelOffsets (settings.size).Select (CreateColor))
-			dst_data[kvp.Key] = kvp.Value;
+		VoronoiSettings settings = CreateSettings (destination);
+		Span<ColorBgra> destinationData = destination.GetPixelData ();
+		foreach (var kvp in roi.GeneratePixelOffsets (settings.CanvasSize).Select (CreateColor))
+			destinationData[kvp.Key] = kvp.Value;
 
 		KeyValuePair<int, ColorBgra> CreateColor (PixelOffset pixel)
 		{
-			int sampleCount = settings.samplingLocations.Length;
-			Span<ColorBgra> samples = stackalloc ColorBgra[sampleCount];
+			int sampleCount = settings.SamplingOffsets.Length;
+			ColorBgra.Blender aggregate = new ();
 			for (int i = 0; i < sampleCount; i++) {
-				PointD sampleLocation = pixel.coordinates.ToDouble () + settings.samplingLocations[i];
+				PointD sampleLocation = pixel.coordinates.ToDouble () + settings.SamplingOffsets[i];
 				ColorBgra sample = GetColorForLocation (sampleLocation);
-				samples[i] = sample;
+				aggregate += sample;
 			}
 			return KeyValuePair.Create (
 				pixel.memoryOffset,
-				ColorBgra.Blend (samples));
+				aggregate.Blend ());
 		}
 
 		ColorBgra GetColorForLocation (PointD location)
 		{
-			double shortestDistance = double.MaxValue;
+			// A note about the naming ("relative"):
+			// We don't need to know the actual distance,
+			// we just need to know which distances are larger
+			// and which are smaller.
+			double shortestRelativeDistance = double.MaxValue;
 			int closestIndex = 0;
-			for (var i = 0; i < settings.controlPoints.Length; i++) {
+			for (var i = 0; i < settings.ControlPoints.Length; i++) {
 				// TODO: Acceleration structure that limits the search
 				//       to a relevant subset of points, for better performance.
 				//       Some ideas to consider: quadtree, spatial hashing
-				PointD controlPoint = settings.controlPoints[i];
-				double distance = settings.distanceCalculator (location, controlPoint);
-				if (distance > shortestDistance) continue;
-				shortestDistance = distance;
+				PointD controlPoint = settings.ControlPoints[i];
+				double relativeDistance = settings.DistanceCalculatorFast (location, controlPoint);
+				if (relativeDistance > shortestRelativeDistance) continue;
+				shortestRelativeDistance = relativeDistance;
 				closestIndex = i;
 			}
-			return settings.colors[closestIndex];
+			ColorBgra cellColor = settings.Colors[closestIndex];
+			if (settings.ShowPoints && shortestRelativeDistance <= settings.PointRadiusFast)
+				return UserBlendOps.NormalBlendOp.ApplyStatic (cellColor, settings.PointColor);
+			else
+				return cellColor;
 		}
 	}
 
@@ -136,7 +143,7 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 				typeof (ColorSorting)),
 		};
 
-	private static IEnumerable<PointI> SortPoints (IEnumerable<PointI> basePoints, ColorSorting colorSorting)
+	private static IEnumerable<PointD> SortPoints (IEnumerable<PointD> basePoints, ColorSorting colorSorting)
 
 		=> colorSorting switch {
 
@@ -156,57 +163,6 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 				typeof (ColorSorting)),
 		};
 
-	private static Func<PointD, PointD, double> GetDistanceCalculator (DistanceMetric distanceCalculationMethod)
-	{
-		return distanceCalculationMethod switch {
-			DistanceMetric.Euclidean => Euclidean,
-			DistanceMetric.Manhattan => Manhattan,
-			DistanceMetric.Chebyshev => Chebyshev,
-			_ => throw new InvalidEnumArgumentException (
-				nameof (distanceCalculationMethod),
-				(int) distanceCalculationMethod,
-				typeof (DistanceMetric)),
-		};
-
-		static double Euclidean (PointD targetPoint, PointD pixelLocation)
-		{
-			PointD difference = pixelLocation - targetPoint;
-			return difference.Magnitude ();
-		}
-
-		static double Manhattan (PointD targetPoint, PointD pixelLocation)
-		{
-			PointD difference = pixelLocation - targetPoint;
-			return Math.Abs (difference.X) + Math.Abs (difference.Y);
-		}
-
-		static double Chebyshev (PointD targetPoint, PointD pixelLocation)
-		{
-			PointD difference = pixelLocation - targetPoint;
-			return Math.Max (Math.Abs (difference.X), Math.Abs (difference.Y));
-		}
-	}
-
-	private static ImmutableHashSet<PointI> CreatePoints (RectangleI roi, int pointCount, RandomSeed pointLocationsSeed)
-	{
-		int effectivePointCount = Math.Min (pointCount, roi.Width * roi.Height);
-
-		Random randomPositioner = new (pointLocationsSeed.Value);
-		var result = ImmutableHashSet.CreateBuilder<PointI> (); // Ensures points' uniqueness
-
-		while (result.Count < effectivePointCount) {
-
-			PointI point = new (
-				X: randomPositioner.Next (roi.Left, roi.Right + 1),
-				Y: randomPositioner.Next (roi.Top, roi.Bottom + 1)
-			);
-
-			result.Add (point);
-		}
-
-		return result.ToImmutable ();
-	}
-
 	private static IEnumerable<ColorBgra> CreateColors (int colorCount, RandomSeed colorsSeed)
 	{
 		Random randomColorizer = new (colorsSeed.Value);
@@ -219,43 +175,14 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 		}
 	}
 
-	/// <returns>
-	/// Offsets, from top left corner of points,
-	/// where samples should be taken.
-	/// </returns>
-	/// <remarks>
-	/// The resulting colors are intended to be blended.
-	/// </remarks>
-	private static ImmutableArray<PointD> CreateSamplingLocations (int quality)
-	{
-		var builder = ImmutableArray.CreateBuilder<PointD> ();
-		builder.Capacity = quality * quality;
-		double sectionSize = 1.0 / quality;
-		double initial = sectionSize / 2;
-
-		for (int h = 0; h < quality; h++) {
-			for (int v = 0; v < quality; v++) {
-				double hOffset = sectionSize * h;
-				double vOffset = sectionSize * v;
-				PointD currentPoint = new (
-					X: initial + hOffset,
-					Y: initial + vOffset);
-				builder.Add (currentPoint);
-			}
-		}
-
-		return builder.MoveToImmutable ();
-	}
-
 	public sealed class VoronoiDiagramData : EffectData
 	{
 		[Caption ("Distance Metric")]
 		public DistanceMetric DistanceMetric { get; set; } = DistanceMetric.Euclidean;
 
-		[Caption ("Number of Cells"), MinimumValue (1), MaximumValue (1024)]
+		[Caption ("Number of Cells")]
+		[MinimumValue (1), MaximumValue (1024)]
 		public int NumberOfCells { get; set; } = 100;
-
-		// TODO: Show points
 
 		[Caption ("Color Sorting")]
 		public ColorSorting ColorSorting { get; set; } = ColorSorting.Random;
@@ -267,19 +194,34 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 		[Caption ("Random Colors")]
 		public RandomSeed RandomColors { get; set; } = new (0);
 
+		[Caption ("Point Arrangement")]
+		public PointArrangement PointArrangement { get; set; } = PointArrangement.Random;
+
 		[Caption ("Random Point Locations")]
+		[VisibleWhen (nameof (ShowRandomPointLocation))]
 		public RandomSeed RandomPointLocations { get; set; } = new (0);
+
+		[Caption ("Show Points")]
+		public bool ShowPoints { get; set; } = false;
+
+		[Caption ("Point Size")]
+		[MinimumValue (1), MaximumValue (16), IncrementValue (1)]
+		[VisibleWhen (nameof (ShowPointConfig))]
+		public double PointSize { get; set; } = 4;
+
+		[Caption ("Point Color")]
+		[VisibleWhen (nameof (ShowPointConfig))]
+		public Color PointColor { get; set; } = Color.Black;
 
 		[Caption ("Quality")]
 		[MinimumValue (1), MaximumValue (4)]
 		public int Quality { get; set; } = 3;
-	}
 
-	public enum DistanceMetric
-	{
-		Euclidean,
-		Manhattan,
-		Chebyshev,
+		[Skip]
+		public bool ShowRandomPointLocation => PointArrangement == PointArrangement.Random;
+
+		[Skip]
+		public bool ShowPointConfig => ShowPoints;
 	}
 
 	public enum ColorSorting
@@ -306,4 +248,5 @@ public sealed class VoronoiDiagramEffect : BaseEffect
 		// Translators: Vertical color sorting with red (R) as the leading term
 		[Caption ("Vertical red (R)")] VerticalR,
 	}
+
 }

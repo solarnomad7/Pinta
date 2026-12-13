@@ -1,27 +1,51 @@
 using System;
+using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
 using System.Linq;
 using System.Xml;
+
+// Create a map from the header properties to their untranslated values, e.g. "Name" => "MyEffect"
+static Dictionary<string, string> ExtractHeaderProperties (XmlDocument manifestDoc)
+{
+	// The properties that we care about translating.
+	string[] headerProperties = ["Name", "Description"];
+
+	Dictionary<string, string> propertyMap = new ();
+	foreach (string propertyName in headerProperties) {
+		XmlNode? node = manifestDoc.SelectSingleNode ($"/Addin/Header/{propertyName}");
+		if (node is null)
+			throw new InvalidDataException ($"Add-in manifest does not specify header property '{propertyName}'");
+
+		propertyMap[node.Name] = node.InnerText;
+	}
+
+	return propertyMap;
+}
 
 // Insert translations from the resource files into the manifest (.addin.xml)
 // See https://github.com/mono/mono-addins/wiki/The-add-in-header
 static void LocalizeManifest (FileInfo manifestFile, FileInfo[] resourceFiles)
 {
 	Console.WriteLine ($"Loading manifest from {manifestFile}");
-	var manifestDoc = new XmlDocument () { PreserveWhitespace = true };
+	XmlDocument manifestDoc = new () { PreserveWhitespace = true };
 	manifestDoc.Load (manifestFile.FullName);
 
-	// The properties to translate.
-	string[] headerProperties = ["Name", "Description"];
-	var headerPropertyNodes = headerProperties.Select (propertyName =>
-	    manifestDoc.SelectSingleNode ($"/Addin/Header/{propertyName}") ??
-	    throw new InvalidDataException ($"Add-in manifest does not specify header property '{propertyName}'"));
+	Dictionary<string, string> headerProperties = ExtractHeaderProperties (manifestDoc);
 
-	foreach (var resourceFile in resourceFiles) {
+	XmlNode addinRootNode = manifestDoc.DocumentElement
+		?? throw new InvalidDataException ("Failed to find addin root node");
+	XmlNode addinHeaderNode = addinRootNode.SelectSingleNode ("Header")
+		?? throw new InvalidDataException ("Failed to find addin header node");
+
+	XmlElement localizerNode = manifestDoc.CreateElement ("Localizer");
+	localizerNode.SetAttribute ("type", "StringTable");
+	addinRootNode.AppendChild (localizerNode);
+
+	foreach (FileInfo resourceFile in resourceFiles) {
 		// Parse the locale name from filenames like Language.es.resx.
 		// We don't need to process the template file (Language.resx).
-		var components = resourceFile.Name.Split ('.');
+		string[] components = resourceFile.Name.Split ('.');
 		if (components.Length != 3) {
 			Console.WriteLine ($"Skipping file {resourceFile}");
 			continue;
@@ -30,23 +54,40 @@ static void LocalizeManifest (FileInfo manifestFile, FileInfo[] resourceFiles)
 		string langCode = components[1];
 
 		Console.WriteLine ($"{langCode}: Loading resource {resourceFile}");
-		var resourceDoc = new XmlDocument ();
+		XmlDocument resourceDoc = new ();
 		resourceDoc.Load (resourceFile.FullName);
 
-		foreach (XmlNode headerPropertyNode in headerPropertyNodes) {
-			string propertyName = headerPropertyNode.Name;
-			var translationNode = resourceDoc.SelectSingleNode ($"/root/data[@name='{headerPropertyNode.InnerText}']/value");
+		// Add translations for header properties.
+		foreach ((string propertyName, string propertyText) in headerProperties) {
+			XmlNode? translationNode = resourceDoc.SelectSingleNode ($"/root/data[@name='{propertyText}']/value");
 			if (translationNode is not null) {
-				Console.WriteLine ($" - Adding translation for {propertyName}: {translationNode.InnerText}");
+				Console.WriteLine ($" - Adding translation for '{propertyName}': '{translationNode.InnerText}'");
 
 				// Add a sibling node, e.g. <Name locale="es">Translated string</Name>
-				var newNode = manifestDoc.CreateElement (propertyName);
+				XmlElement newNode = manifestDoc.CreateElement (propertyName);
 				newNode.SetAttribute ("locale", langCode);
 				newNode.InnerText = translationNode.InnerText;
 
-				headerPropertyNode.ParentNode!.AppendChild (newNode);
+				addinHeaderNode.AppendChild (newNode);
 			} else
 				Console.WriteLine ($" - Did not find translation for {propertyName}");
+		}
+
+		XmlElement localeNode = manifestDoc.CreateElement ("Locale");
+		localeNode.SetAttribute ("id", langCode);
+		localizerNode.AppendChild (localeNode);
+
+		// Add other strings into the manifest to use with the StringTable localizer.
+		foreach (XmlElement dataNode in resourceDoc.SelectNodes ("/root/data")!) {
+			XmlNode valueNode = dataNode.SelectSingleNode ("value")
+				?? throw new InvalidDataException ("Failed to find 'value' child node");
+
+			XmlElement msgNode = manifestDoc.CreateElement ("Msg");
+			msgNode.SetAttribute ("id", dataNode.GetAttribute ("name"));
+			msgNode.SetAttribute ("str", valueNode.InnerText);
+			localeNode.AppendChild (msgNode);
+
+			Console.WriteLine ($" - Adding translation for '{msgNode.GetAttribute ("id")}': '{msgNode.GetAttribute ("str")}'");
 		}
 	}
 
@@ -55,15 +96,15 @@ static void LocalizeManifest (FileInfo manifestFile, FileInfo[] resourceFiles)
 }
 
 var manifestFileOption =
-	new Option<FileInfo> (name: "--manifest-file") { IsRequired = true }
-	.ExistingOnly ();
+	new Option<FileInfo> (name: "--manifest-file") { Required = true }
+	.AcceptExistingOnly ();
 
 var resourceFilesOption =
 	new Option<FileInfo[]> (name: "--resource-files") {
-		IsRequired = true,
-		AllowMultipleArgumentsPerToken = true,
+		Required = true,
+		AllowMultipleArgumentsPerToken = true
 	}
-	.ExistingOnly ();
+	.AcceptExistingOnly ();
 
 Command localizeManifestCommand = new (
 	name: "localize-manifest",
@@ -72,8 +113,13 @@ Command localizeManifestCommand = new (
 	manifestFileOption,
 	resourceFilesOption,
 };
-localizeManifestCommand.SetHandler (LocalizeManifest, manifestFileOption, resourceFilesOption);
+localizeManifestCommand.SetAction (result => {
+	LocalizeManifest (
+		result.GetRequiredValue (manifestFileOption),
+		result.GetRequiredValue (resourceFilesOption));
+});
 
 RootCommand rootCommand = new ("Command-line utilities for Pinta add-ins.");
-rootCommand.AddCommand (localizeManifestCommand);
-rootCommand.Invoke (args);
+rootCommand.Subcommands.Add (localizeManifestCommand);
+
+return rootCommand.Parse (args).Invoke ();

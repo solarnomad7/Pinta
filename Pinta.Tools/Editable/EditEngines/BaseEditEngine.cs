@@ -26,6 +26,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using Cairo;
 using Pinta.Core;
@@ -69,15 +70,16 @@ public abstract class BaseEditEngine
 	}
 
 	// NRT - Created by HandleBuildToolBar
-	protected Gtk.SpinButton brush_width = null!;
-	protected Gtk.Label brush_width_label = null!;
+	protected ToolBarDropDownButton shape_type_button = null!;
+	protected Gtk.Label shape_type_label = null!;
+
 	protected Gtk.Label fill_label = null!;
 	protected ToolBarDropDownButton fill_button = null!;
 	protected Gtk.Separator fill_sep = null!;
 
-	protected Gtk.Label shape_type_label = null!;
-	protected ToolBarDropDownButton shape_type_button = null!;
-	protected Gtk.Separator shape_type_sep = null!;
+	protected Gtk.SpinButton outline_width = null!;
+	protected Gtk.Label outline_width_label = null!;
+	protected Gtk.Separator outline_width_sep = null!;
 
 	protected DashPatternBox dash_pattern_box = new ();
 	private string prev_dash_pattern = "-";
@@ -85,14 +87,14 @@ public abstract class BaseEditEngine
 	private bool prev_antialiasing = true;
 
 	public int BrushWidth {
-		get => brush_width?.GetValueAsInt () ?? BaseTool.DEFAULT_BRUSH_WIDTH;
+		get => outline_width?.GetValueAsInt () ?? BaseTool.DEFAULT_BRUSH_WIDTH;
 		set {
-			if (brush_width is not null)
-				brush_width.Value = value;
+			if (outline_width is not null)
+				outline_width.Value = value;
 		}
 	}
 
-	private int prev_brush_width = BaseTool.DEFAULT_BRUSH_WIDTH;
+	private int prev_outline_width = BaseTool.DEFAULT_BRUSH_WIDTH;
 
 	private bool StrokeShape {
 		get {
@@ -166,7 +168,8 @@ public abstract class BaseEditEngine
 	/// </summary>
 	public IEnumerable<IToolHandle> Handles =>
 		SEngines.SelectMany (engine => engine.ControlPointHandles).Append (hover_handle);
-	private readonly MoveHandle hover_handle = new ();
+
+	private readonly MoveHandle hover_handle;
 
 	private readonly Gdk.Cursor grab_cursor = GdkExtensions.CursorFromName (Pinta.Resources.StandardCursors.Grab);
 
@@ -177,7 +180,7 @@ public abstract class BaseEditEngine
 	protected bool clicked_without_modifying = false;
 
 	//Stores the editable shape data.
-	public static ShapeEngineCollection SEngines = [];
+	public static Collection<ShapeEngine> SEngines = [];
 
 	#region ToolbarEventHandlers
 
@@ -213,6 +216,8 @@ public abstract class BaseEditEngine
 
 	private void OnFillStyleChanged (object? sender, EventArgs e)
 	{
+		outline_width.Visible = outline_width_label.Visible = outline_width_sep.Visible = StrokeShape;
+		dash_pattern_box.SetVisible (StrokeShape);
 		DrawActiveShape (false, false, true, false, false);
 	}
 
@@ -234,90 +239,28 @@ public abstract class BaseEditEngine
 
 		owner = passedOwner;
 
+		hover_handle = new (workspace);
+
 		ResetShapes ();
 	}
 
-	private static string BRUSH_WIDTH_SETTING (string prefix)
-		=> $"{prefix}-brush-width";
-
-	private static string FILL_TYPE_SETTING (string prefix)
-		=> $"{prefix}-fill-style";
-
-	private static string SHAPE_TYPE_SETTING (string prefix)
-		=> $"{prefix}-shape-type";
-
-	private static string DASH_PATTERN_SETTING (string prefix)
-		=> $"{prefix}-dash-pattern";
-
 	public virtual void OnSaveSettings (ISettingsService settings, string toolPrefix)
 	{
-		if (brush_width is not null)
-			settings.PutSetting (BRUSH_WIDTH_SETTING (toolPrefix), (int) brush_width.Value);
+		if (outline_width is not null)
+			settings.PutSetting (SettingNames.BrushWidth (toolPrefix), (int) outline_width.Value);
 
 		if (fill_button is not null)
-			settings.PutSetting (FILL_TYPE_SETTING (toolPrefix), fill_button.SelectedIndex);
+			settings.PutSetting (SettingNames.FillStyle (toolPrefix), fill_button.SelectedIndex);
 
 		if (shape_type_button is not null)
-			settings.PutSetting (SHAPE_TYPE_SETTING (toolPrefix), shape_type_button.SelectedIndex);
+			settings.PutSetting (SettingNames.ShapeType (toolPrefix), shape_type_button.SelectedIndex);
 
 		if (dash_pattern_box?.ComboBox is not null)
-			settings.PutSetting (DASH_PATTERN_SETTING (toolPrefix), dash_pattern_box.ComboBox.ComboBox.GetActiveText ()!);
+			settings.PutSetting (SettingNames.DashPattern (toolPrefix), dash_pattern_box.ComboBox.ComboBox.GetActiveText ()!);
 	}
 
-	public virtual void HandleBuildToolBar (Gtk.Box tb, ISettingsService settings, string toolPrefix)
+	public void HandleBuildToolBar (Gtk.Box tb, ISettingsService settings, string toolPrefix)
 	{
-		if (brush_width_label == null) {
-			string brushWidthText = Translations.GetString ("Brush width");
-			brush_width_label = Gtk.Label.New ($" {brushWidthText}: ");
-		}
-
-		tb.Append (brush_width_label);
-
-		if (brush_width == null) {
-
-			brush_width = GtkExtensions.CreateToolBarSpinButton (1, 1e5, 1, settings.GetSetting (BRUSH_WIDTH_SETTING (toolPrefix), BaseTool.DEFAULT_BRUSH_WIDTH));
-			brush_width.TooltipText = Translations.GetString ("Change brush width. Shortcut keys: [ ]");
-
-			brush_width.OnValueChanged += (o, e) => {
-
-				ShapeEngine? selEngine = SelectedShapeEngine;
-				if (selEngine == null) return;
-				selEngine.BrushWidth = BrushWidth;
-				StorePreviousSettings ();
-				DrawActiveShape (false, false, true, false, false);
-			};
-		}
-
-		tb.Append (brush_width);
-
-		fill_sep ??= GtkExtensions.CreateToolBarSeparator ();
-
-		tb.Append (fill_sep);
-
-		if (fill_label == null) {
-			string fillStyleText = Translations.GetString ("Fill Style");
-			fill_label = Gtk.Label.New ($" {fillStyleText}: ");
-		}
-
-		tb.Append (fill_label);
-
-		if (fill_button == null) {
-			fill_button = new ToolBarDropDownButton ();
-
-			fill_button.AddItem (Translations.GetString ("Outline Shape"), Resources.Icons.FillStyleOutline, 0);
-			fill_button.AddItem (Translations.GetString ("Fill Shape"), Resources.Icons.FillStyleFill, 1);
-			fill_button.AddItem (Translations.GetString ("Fill and Outline Shape"), Resources.Icons.FillStyleOutlineFill, 2);
-
-			fill_button.SelectedIndex = settings.GetSetting (FILL_TYPE_SETTING (toolPrefix), 0);
-			fill_button.SelectedItemChanged += OnFillStyleChanged;
-		}
-
-		tb.Append (fill_button);
-
-		shape_type_sep ??= GtkExtensions.CreateToolBarSeparator ();
-
-		tb.Append (shape_type_sep);
-
 		if (shape_type_label == null) {
 			string shapeTypeText = Translations.GetString ("Shape Type");
 			shape_type_label = Gtk.Label.New ($" {shapeTypeText}: ");
@@ -326,14 +269,16 @@ public abstract class BaseEditEngine
 		tb.Append (shape_type_label);
 
 		if (shape_type_button == null) {
-			shape_type_button = new ToolBarDropDownButton ();
+			shape_type_button = ToolBarDropDownButton.New ();
 
 			shape_type_button.AddItem (Translations.GetString ("Open Line/Curve Series"), Resources.Icons.ToolLine, 0);
 			shape_type_button.AddItem (Translations.GetString ("Closed Line/Curve Series"), Resources.Icons.ToolRectangle, 1);
 			shape_type_button.AddItem (Translations.GetString ("Ellipse"), Resources.Icons.ToolEllipse, 2);
 			shape_type_button.AddItem (Translations.GetString ("Rounded Line Series"), Resources.Icons.ToolRectangleRounded, 3);
 
-			shape_type_button.SelectedIndex = settings.GetSetting (SHAPE_TYPE_SETTING (toolPrefix), 0);
+			shape_type_button.SelectedIndex = settings.GetSetting (
+				SettingNames.ShapeType (toolPrefix),
+				0);
 
 			shape_type_button.SelectedItemChanged += (o, e) => {
 				ShapeTypes newShapeType = ShapeType;
@@ -369,16 +314,92 @@ public abstract class BaseEditEngine
 
 		tb.Append (shape_type_button);
 
+		BuildShapeToolBar (tb, settings, toolPrefix);
+	}
+
+	protected virtual void BuildShapeToolBar (Gtk.Box tb, ISettingsService settings, string toolPrefix)
+	{
+		fill_sep ??= GtkExtensions.CreateToolBarSeparator ();
+
+		tb.Append (fill_sep);
+
+		if (fill_label == null) {
+			string fillStyleText = Translations.GetString ("Fill Style");
+			fill_label = Gtk.Label.New ($" {fillStyleText}: ");
+		}
+
+		tb.Append (fill_label);
+
+		if (fill_button == null) {
+			fill_button = ToolBarDropDownButton.New ();
+
+			fill_button.AddItem (Translations.GetString ("Outline Shape"), Resources.Icons.FillStyleOutline, 0);
+			fill_button.AddItem (Translations.GetString ("Fill Shape"), Resources.Icons.FillStyleFill, 1);
+			fill_button.AddItem (Translations.GetString ("Fill and Outline Shape"), Resources.Icons.FillStyleOutlineFill, 2);
+
+			fill_button.SelectedIndex = settings.GetSetting (
+				SettingNames.FillStyle (toolPrefix),
+				0);
+			fill_button.SelectedItemChanged += OnFillStyleChanged;
+		}
+
+		tb.Append (fill_button);
+
+		outline_width_sep ??= GtkExtensions.CreateToolBarSeparator ();
+
+		tb.Append (outline_width_sep);
+
+		if (outline_width_label == null) {
+			string outlineWidthText = Translations.GetString ("Outline width");
+			outline_width_label = Gtk.Label.New ($" {outlineWidthText}: ");
+		}
+
+		tb.Append (outline_width_label);
+
+		if (outline_width == null) {
+
+			outline_width = GtkExtensions.CreateToolBarSpinButton (
+				1,
+				1e5,
+				1,
+				settings.GetSetting (
+					SettingNames.BrushWidth (toolPrefix),
+					BaseTool.DEFAULT_BRUSH_WIDTH
+				)
+			);
+			outline_width.TooltipText = Translations.GetString ("Change outline width.") + "\n"
+				+ "\n" + Translations.GetString ("Shortcut keys:")
+				+ "\n" + Translations.GetString ("Press {0} to decrease outline width", "\"[\"")
+				+ "\n" + Translations.GetString ("Press {0} to increase outline width", "\"]\"");
+
+			outline_width.OnValueChanged += (o, e) => {
+
+				ShapeEngine? selEngine = SelectedShapeEngine;
+				if (selEngine == null) return;
+				selEngine.BrushWidth = BrushWidth;
+				StorePreviousSettings ();
+				DrawActiveShape (false, false, true, false, false);
+			};
+		}
+
+		tb.Append (outline_width);
 
 		Gtk.ComboBoxText? dpbBox = dash_pattern_box.SetupToolbar (tb);
+
+		outline_width.Visible = outline_width_label.Visible = outline_width_sep.Visible = StrokeShape;
+		dash_pattern_box.SetVisible (StrokeShape);
 
 		if (dpbBox == null)
 			return;
 
-		dpbBox.GetEntry ().SetText (settings.GetSetting (DASH_PATTERN_SETTING (toolPrefix), "-"));
+		dpbBox.GetEntry ().SetText (
+			settings.GetSetting (
+				SettingNames.DashPattern (toolPrefix),
+				"-"
+			)
+		);
 
 		dpbBox.OnChanged += (o, e) => {
-
 			ShapeEngine? selEngine = SelectedShapeEngine;
 			if (selEngine == null) return;
 			selEngine.DashPattern = dpbBox.GetActiveText ()!;
@@ -764,7 +785,7 @@ public abstract class BaseEditEngine
 		bool clicked_generated_point = false;
 
 		PointD current_window_point = workspace.CanvasPointToView (unclamped_point);
-		MoveHandle test_handle = new ();
+		MoveHandle test_handle = new (workspace);
 
 		// Check if the user is directly clicking on a control point.
 		if (closestControlPoint != null) {
@@ -1145,8 +1166,8 @@ public abstract class BaseEditEngine
 			dirty = dirty.Inflated (1, 1);
 
 		//Combine, clamp, and invalidate the dirty Rectangle.
-		if (((RectangleD?) dirty).UnionRectangles (last_dirty) is RectangleD r)
-			dirty = r;
+		if (last_dirty is not null)
+			dirty = dirty.Union (last_dirty.Value);
 
 		dirty = dirty.Clamped ();
 		doc.Workspace.Invalidate (dirty.ToInt ());
@@ -1176,7 +1197,7 @@ public abstract class BaseEditEngine
 
 		g.LineWidth = activeEngine.BrushWidth;
 
-		RectangleD? dirty = null;
+		RectangleD? totalDirty = null;
 
 		//Draw the shape.
 		if (activeEngine.ControlPoints.Count > 0) {
@@ -1188,8 +1209,9 @@ public abstract class BaseEditEngine
 			//Expand the invalidation rectangle as necessary.
 
 			if (FillShape) {
-				Color fill_color = StrokeShape ? activeEngine.FillColor : activeEngine.OutlineColor;
-				dirty = dirty.UnionRectangles (g.FillPolygonal (points.AsSpan (), fill_color));
+				Color fillColor = StrokeShape ? activeEngine.FillColor : activeEngine.OutlineColor;
+				RectangleD dirty = g.FillPolygonal (points.AsSpan (), fillColor);
+				totalDirty = totalDirty?.Union (dirty) ?? dirty;
 			}
 
 			if (StrokeShape) {
@@ -1200,17 +1222,18 @@ public abstract class BaseEditEngine
 					? LineCap.Square
 					: activeEngine.LineCap;
 
-				dirty = dirty.UnionRectangles (g.DrawPolygonal (points.AsSpan (), activeEngine.OutlineColor, lineCap));
+				RectangleD dirty = g.DrawPolygonal (points.AsSpan (), activeEngine.OutlineColor, lineCap);
+				totalDirty = totalDirty?.Union (dirty) ?? dirty;
 			}
 		}
 
 		g.SetDash ([], 0.0);
 
 		//Draw anything extra (that not every shape has), like arrows.
-		DrawExtras (ref dirty, g, engine);
+		DrawExtras (ref totalDirty, g, engine);
 		DrawControlPoints (g, activeEngine, drawCP, drawHoverSelection, ctrl_key);
 
-		return dirty ?? RectangleD.Zero;
+		return totalDirty ?? RectangleD.Zero;
 	}
 
 	private void DrawControlPoints (Context g, ShapeEngine shape, bool draw_controls, bool draw_selection, bool ctrl_key)
@@ -1228,11 +1251,11 @@ public abstract class BaseEditEngine
 		foreach (ControlPoint point in shape.ControlPoints) {
 
 			//Skip drawing the control point if it is being hovered over.
-			if (draw_selection && hover_handle.Active && hover_handle.CanvasPosition.Distance (point.Position) < 1d)
+			if (draw_selection && hover_handle.Active && hover_handle.CanvasPosition.DistanceSquared (point.Position) < 1d)
 				continue;
 
 			shape.ControlPointHandles.Add (
-				new MoveHandle {
+				new MoveHandle (workspace) {
 					Active = true,
 					CanvasPosition = point.Position,
 					Selected = (point == SelectedPoint) && draw_selection
@@ -1348,7 +1371,7 @@ public abstract class BaseEditEngine
 
 		int previousSelectedPointIndex = SelectedPointIndex;
 
-		RectangleD? dirty = null;
+		RectangleD? totalDirty = null;
 
 		//Finalize all of the shapes.
 		for (SelectedShapeIndex = 0; SelectedShapeIndex < SEngines.Count; ++SelectedShapeIndex) {
@@ -1370,8 +1393,8 @@ public abstract class BaseEditEngine
 			SEngines[SelectedShapeIndex].DrawingLayer.Layer.Clear ();
 
 			//Draw the current shape with the corresponding tool's EditEngine.
-			dirty = dirty.UnionRectangles ((RectangleD?) correspondingEngine.DrawFinalized (
-				SEngines[SelectedShapeIndex], false, false));
+			RectangleD dirty = correspondingEngine.DrawFinalized (SEngines[SelectedShapeIndex], false, false);
+			totalDirty = totalDirty?.Union (dirty) ?? dirty;
 		}
 
 		//Make sure that the undo surface isn't null.
@@ -1381,8 +1404,8 @@ public abstract class BaseEditEngine
 				undoSurface, doc.Layers.CurrentUserLayer, previousSelectedPointIndex, prev_selected_shape_index, true));
 		}
 
-		if (dirty.HasValue) {
-			InvalidateAfterDraw (dirty.Value);
+		if (totalDirty.HasValue) {
+			InvalidateAfterDraw (totalDirty.Value);
 		}
 
 		//Clear out all of the data.
@@ -1590,7 +1613,7 @@ public abstract class BaseEditEngine
 		dash_pattern_box.ComboBox?.ComboBox.GetEntry ().SetText (prev_dash_pattern);
 
 		owner.UseAntialiasing = prev_antialiasing;
-		BrushWidth = prev_brush_width;
+		BrushWidth = prev_outline_width;
 	}
 
 	/// <summary>
@@ -1602,7 +1625,7 @@ public abstract class BaseEditEngine
 			prev_dash_pattern = dash_pattern_box.ComboBox.ComboBox.GetEntry ().GetText ();
 
 		prev_antialiasing = owner.UseAntialiasing;
-		prev_brush_width = BrushWidth;
+		prev_outline_width = BrushWidth;
 	}
 
 	/// <summary>
@@ -1619,7 +1642,7 @@ public abstract class BaseEditEngine
 		controlPoints.ElementAt (SelectedPointIndex).Position = new PointD (current_point.X, current_point.Y);
 	}
 
-	protected virtual void DrawExtras (ref RectangleD? dirty, Context g, ShapeEngine engine)
+	protected virtual void DrawExtras (ref RectangleD? totalDirty, Context g, ShapeEngine engine)
 	{
 
 	}

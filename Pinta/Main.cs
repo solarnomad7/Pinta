@@ -42,49 +42,67 @@ internal sealed class MainClass
 			MacInterop.Environment.Init ();
 		}
 
-		string locale_dir = Path.Combine (SystemManager.GetDataRootDirectory (), "locale");
+		// Note we use a temporary settings manager here to avoid constructing
+		// the global PintaCore (and initializing GTK etc) before the translation setup occurs.
+		string langPref = new SettingsManager ().GetSetting (SettingNames.LANGUAGE, SettingDefaults.LANGUAGE);
+
+		string localeDir = Path.Combine (SystemManager.GetDataRootDirectory (), "locale");
 
 		try {
-			Translations.Init ("pinta", locale_dir);
+			Translations.Init (localeDir, langPref);
 		} catch (Exception ex) {
 			Console.WriteLine (ex);
 		}
 
 		var threads_option = new Option<int> (
 			name: "--render-threads",
-			description: Translations.GetString ("Number of threads to use for rendering"),
-			getDefaultValue: () => -1);
-		threads_option.AddAlias ("-rt");
+			aliases: "-rt") {
+			Description = Translations.GetString ("Number of threads to use for rendering"),
+			DefaultValueFactory = _ => -1
+		};
 
 		var files_arg = new Argument<string[]> (
-			name: "files",
-			description: Translations.GetString ("Files to open"));
+			name: "files") {
+			Description = Translations.GetString ("Files to open")
+		};
 
 		var debug_option = new Option<bool> (
-			name: "--debug",
-			description: Translations.GetString ("Enable additional logging or behavior changes for debugging"));
+			name: "--debug") {
+			Description = Translations.GetString ("Enable additional logging or behavior changes for debugging")
+		};
 
 		// Note the implicit '--version' argument uses the InformationalVersion from the assembly.
 		var root_command = new RootCommand (Translations.GetString ("Pinta"));
-		root_command.AddOption (threads_option);
-		root_command.AddArgument (files_arg);
-		root_command.AddOption (debug_option);
+		root_command.Options.Add (threads_option);
+		root_command.Arguments.Add (files_arg);
+		root_command.Options.Add (debug_option);
 
-		root_command.SetHandler ((threads, files, debug) => {
-			OpenMainWindow (threads, files, debug);
-		}, threads_option, files_arg, debug_option);
+		root_command.SetAction (parseResult => {
+			OpenMainWindow (
+				parseResult.GetValue (threads_option),
+				parseResult.GetValue (files_arg) ?? [],
+				parseResult.GetValue (debug_option),
+				localeDir);
+		});
 
-		return root_command.Invoke (args);
+		return root_command.Parse (args).Invoke ();
 	}
 
-	private static void OpenMainWindow (int threads, IEnumerable<string> files, bool debug)
+	private static void OpenMainWindow (int threads, IEnumerable<string> files, bool debug, string locale_dir)
 	{
 		GLib.UnhandledException.SetHandler (OnUnhandledException);
 
 		Gsk.Module.Initialize ();
 		Pango.Module.Initialize ();
 		PangoCairo.Module.Initialize ();
-		var app = Adw.Application.New ("com.github.PintaProject.Pinta", Gio.ApplicationFlags.NonUnique);
+		var app = Adw.Application.New (PintaCore.ApplicationId, Gio.ApplicationFlags.NonUnique);
+
+		// For macOS, use bindtextdomain() to override the location for libadwaita's translations
+		// since the libraries are relocated into the .app package. This can be done for other libraries
+		// in the future as required (see bug #1727)
+		if (SystemManager.GetOperatingSystem () == OS.Mac) {
+			IntlExtensions.BindTextDomain (IntlExtensions.AdwaitaTextDomain, locale_dir);
+		}
 
 		// Add our icons to the search path.
 		GtkExtensions.GetDefaultIconTheme ().AddSearchPath (Pinta.Core.SystemManager.GetDataRootDirectory () + "/icons");
@@ -97,6 +115,8 @@ internal sealed class MainClass
 
 		if (threads > 0)
 			PintaCore.System.RenderThreads = threads;
+
+		app.OnStartup += (_, _) => main_window.Startup ();
 
 		app.OnActivate += (_, _) => {
 			main_window.Activate ();
@@ -132,10 +152,24 @@ internal sealed class MainClass
 			}
 		} else {
 			// Create a blank document
+			int width = PintaCore.Settings.GetSetting<int> (SettingNames.STARTUP_IMAGE_WIDTH, 800);
+			int height = PintaCore.Settings.GetSetting<int> (SettingNames.STARTUP_IMAGE_HEIGHT, 600);
+			BackgroundType background = (BackgroundType) PintaCore.Settings.GetSetting<int> (
+				SettingNames.STARTUP_IMAGE_BACKGROUND,
+				(int) BackgroundType.White);
+
+			Cairo.Color backgroundColor = background switch {
+				BackgroundType.Transparent => Cairo.Color.Transparent,
+				// "Custom" in the Preferences dialog: use the color chosen there.
+				BackgroundType.SecondaryColor => Cairo.Color.FromHex (PintaCore.Settings.GetSetting (
+					SettingNames.STARTUP_IMAGE_BACKGROUND_COLOR,
+					Cairo.Color.Black.ToHex ())) ?? Cairo.Color.Black,
+				_ => Cairo.Color.White,
+			};
+
 			PintaCore.Workspace.NewDocument (
-				PintaCore.Actions,
-				new Core.Size (800, 600),
-				new Cairo.Color (1, 1, 1));
+				new Core.Size (width, height),
+				backgroundColor);
 		}
 	}
 

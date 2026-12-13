@@ -1,21 +1,21 @@
 //
 // CurvesDialog.cs
-//  
+//
 // Author:
 //      Krzysztof Marecki <marecki.krzysztof@gmail.com>
-// 
+//
 // Copyright (c) 2010 Krzysztof Marecki
-// 
+//
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
 // in the Software without restriction, including without limitation the rights
 // to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 // copies of the Software, and to permit persons to whom the Software is
 // furnished to do so, subject to the following conditions:
-// 
+//
 // The above copyright notice and this permission notice shall be included in
 // all copies or substantial portions of the Software.
-// 
+//
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 // FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -26,21 +26,21 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Cairo;
 using Pinta.Core;
 
 namespace Pinta.Effects;
 
-public sealed class CurvesDialog : Gtk.Dialog
+[GObject.Subclass<Gtk.Dialog>]
+public sealed partial class CurvesDialog
 {
-	private readonly Gtk.ComboBoxText combo_map;
-	private readonly Gtk.Label label_point;
-	private readonly Gtk.DrawingArea curves_drawing;
-	private readonly Gtk.CheckButton check_red;
-	private readonly Gtk.CheckButton check_green;
-	private readonly Gtk.CheckButton check_blue;
-	private readonly Gtk.Button button_reset;
-	private readonly Gtk.Label label_tip;
+	private Gtk.ComboBoxText combo_map;
+	private Gtk.Label label_point;
+	private Gtk.DrawingArea curves_drawing;
+	private Gtk.CheckButton check_red;
+	private Gtk.CheckButton check_green;
+	private Gtk.CheckButton check_blue;
 
 	private sealed record ControlPointDrawingInfo (
 		Color Color,
@@ -74,11 +74,11 @@ public sealed class CurvesDialog : Gtk.Dialog
 		? ColorTransferMode.Rgb
 		: ColorTransferMode.Luminosity;
 
-	public CurvesData EffectData { get; }
+	public CurvesData EffectData { get; private set; } = new ();
 
-	public CurvesDialog (
-		IChromeService chrome,
-		CurvesData effectData)
+	[MemberNotNull (nameof (combo_map), nameof (label_point), nameof (curves_drawing))]
+	[MemberNotNull (nameof (check_red), nameof (check_green), nameof (check_blue))]
+	partial void Initialize ()
 	{
 		const int SPACING = 6;
 
@@ -96,44 +96,45 @@ public sealed class CurvesDialog : Gtk.Dialog
 
 		Gtk.EventControllerMotion motionController = CreateCurvesMotionController ();
 
-		Gtk.GestureClick clickController = CreateCurvesClickController ();
+		Gtk.GestureDrag dragController = CreateCurvesDragController ();
 
-		Gtk.Box boxAbove = new () { Spacing = SPACING };
-		boxAbove.SetOrientation (Gtk.Orientation.Horizontal);
-		boxAbove.Append (Gtk.Label.New (Translations.GetString ("Transfer Map")));
-		boxAbove.Append (comboMap);
-		boxAbove.Append (labelPoint);
+		BoxStyle horizontalSpaced = new (Gtk.Orientation.Horizontal, SPACING);
+		Gtk.Box boxAbove = GtkExtensions.Box (
+			horizontalSpaced,
+			[
+				Gtk.Label.New (Translations.GetString ("Transfer Map")),
+				comboMap,
+				labelPoint
+			]
+		);
 
-		Gtk.Box boxBelow = new ();
-		boxBelow.SetOrientation (Gtk.Orientation.Horizontal);
-		boxBelow.Prepend (checkBlue);
-		boxBelow.Prepend (checkGreen);
-		boxBelow.Prepend (checkRed);
-		boxBelow.Append (buttonReset);
+		Gtk.Box boxBelow = GtkExtensions.BoxHorizontal ([
+			checkRed,
+			checkGreen,
+			checkBlue,
+			buttonReset]);
 
-		Gtk.DrawingArea curvesDrawing = new () {
-			WidthRequest = 256,
-			HeightRequest = 256,
-			CanFocus = true,
-		};
+		Gtk.DrawingArea curvesDrawing = Gtk.DrawingArea.New ();
+		curvesDrawing.WidthRequest = 256;
+		curvesDrawing.HeightRequest = 256;
+		curvesDrawing.CanFocus = true;
 		curvesDrawing.SetAllMargins (8);
 		curvesDrawing.SetDrawFunc ((area, context, width, height) => HandleDrawingDrawnEvent (context));
 		curvesDrawing.AddController (motionController);
-		curvesDrawing.AddController (clickController);
+		curvesDrawing.AddController (dragController);
 
 		Gtk.Box content_area = this.GetContentAreaBox ();
 		content_area.SetAllMargins (12);
 		content_area.Spacing = SPACING;
-		content_area.Append (boxAbove);
-		content_area.Append (curvesDrawing);
-		content_area.Append (boxBelow);
-		content_area.Append (labelTip);
+		content_area.AppendMultiple ([
+			boxAbove,
+			curvesDrawing,
+			boxBelow,
+			labelTip]);
 
 		// --- Gtk.Window initialization
 
 		Title = Translations.GetString ("Curves");
-
-		TransientFor = chrome.MainWindow;
 
 		Modal = true;
 
@@ -155,20 +156,26 @@ public sealed class CurvesDialog : Gtk.Dialog
 		check_red = checkRed;
 		check_green = checkGreen;
 		check_blue = checkBlue;
+	}
 
-		button_reset = buttonReset;
+	private Action<string?> on_changed = _ => { };
 
-		label_tip = labelTip;
-
-		// --- Initialization
-
-		EffectData = effectData;
-		ResetControlPoints ();
+	public static CurvesDialog New (
+		Gtk.Window parent,
+		CurvesData effectData,
+		Action<string?> onChanged)
+	{
+		CurvesDialog dialog = NewWithProperties ([]);
+		dialog.TransientFor = parent;
+		dialog.EffectData = effectData;
+		dialog.on_changed = onChanged;
+		dialog.ResetControlPoints ();
+		return dialog;
 	}
 
 	private Gtk.ComboBoxText CreateComboMap ()
 	{
-		Gtk.ComboBoxText result = new ();
+		Gtk.ComboBoxText result = Gtk.ComboBoxText.New ();
 		result.AppendText (Translations.GetString ("RGB"));
 		result.AppendText (Translations.GetString ("Luminosity"));
 		result.Active = 1;
@@ -201,13 +208,11 @@ public sealed class CurvesDialog : Gtk.Dialog
 
 	private Gtk.Button CreateResetButton ()
 	{
-		Gtk.Button result = new () {
-			WidthRequest = 81,
-			HeightRequest = 30,
-			Label = Translations.GetString ("Reset"),
-			Halign = Gtk.Align.End,
-			Hexpand = true,
-		};
+		Gtk.Button result = Gtk.Button.NewWithLabel (Translations.GetString ("Reset"));
+		result.WidthRequest = 81;
+		result.HeightRequest = 30;
+		result.Halign = Gtk.Align.End;
+		result.Hexpand = true;
 		result.OnClicked += HandleButtonResetClicked;
 		return result;
 
@@ -222,7 +227,8 @@ public sealed class CurvesDialog : Gtk.Dialog
 
 	private Gtk.CheckButton CreateColorCheck (string label)
 	{
-		Gtk.CheckButton result = new () { Label = label, Active = true };
+		Gtk.CheckButton result = Gtk.CheckButton.NewWithLabel (label);
+		result.Active = true;
 		result.Hide ();
 		result.OnToggled += (_, _) => InvalidateDrawing ();
 		return result;
@@ -241,19 +247,89 @@ public sealed class CurvesDialog : Gtk.Dialog
 			Gtk.EventControllerMotion controller,
 			Gtk.EventControllerMotion.MotionSignalArgs args)
 		{
-			PointI p = new (
+			last_mouse_pos = new PointI (
 				X: (int) args.X,
 				Y: (int) args.Y);
+
+			InvalidateDrawing ();
+		}
+	}
+
+	private Gtk.GestureDrag CreateCurvesDragController ()
+	{
+		Gtk.GestureDrag result = Gtk.GestureDrag.New ();
+		result.SetButton (0); // Handle all buttons
+		result.OnDragBegin += HandleDrawingDragBegin;
+		result.OnDragUpdate += HandleDrawingDragUpdate;
+		return result;
+
+		// Handlers
+
+		void HandleDrawingDragBegin (
+			Gtk.GestureDrag controller,
+			Gtk.GestureDrag.DragBeginSignalArgs args)
+		{
+			PointI pos = new (
+				X: (int) args.StartX,
+				Y: (int) args.StartY);
+
+			last_mouse_pos = pos;
+
+			if (controller.GetCurrentMouseButton () == MouseButton.Left) {
+				orig_cps.Clear ();
+
+				foreach (var controlPoints in GetActiveControlPoints ())
+					orig_cps.UnionWith (controlPoints.Keys);
+
+				if (SnapToControlPointProximity (GetActiveControlPoints (), ref pos))
+					orig_cps.Remove (pos.X); // Allow dragging the snapped control point.
+
+				AddControlPoint (pos);
+			} else if (controller.GetCurrentMouseButton () == MouseButton.Right) {
+				// Handle right-click removal
+				foreach (var controlPoints in GetActiveControlPoints ()) {
+
+					for (int i = 0; i < controlPoints.Count; i++) {
+
+						PointI cp = new (
+							X: controlPoints.Keys[i],
+							Y: SIZE - 1 - controlPoints.Values[i]);
+
+						//we cannot allow user to remove first or last control point
+
+						if (cp.X == 0 && cp.Y == SIZE - 1)
+							continue;
+
+						if (cp.X == SIZE - 1 && cp.Y == 0)
+							continue;
+
+						if (CheckControlPointProximity (cp, pos)) {
+							controlPoints.RemoveAt (i);
+							break;
+						}
+					}
+				}
+			}
+
+			InvalidateDrawing ();
+		}
+
+		void HandleDrawingDragUpdate (
+			Gtk.GestureDrag controller,
+			Gtk.GestureDrag.DragUpdateSignalArgs args)
+		{
+			if (controller.GetCurrentMouseButton () != MouseButton.Left)
+				return;
+
+			controller.GetStartPoint (out double startX, out double startY);
+			PointI p = new (
+				X: (int) (startX + args.OffsetX),
+				Y: (int) (startY + args.OffsetY));
 
 			last_mouse_pos = p;
 
 			if (p.X < 0 || p.X >= SIZE || p.Y < 0 || p.Y >= SIZE)
 				return;
-
-			if (!controller.GetCurrentEventState ().IsLeftMousePressed ()) {
-				InvalidateDrawing ();
-				return;
-			}
 
 			if (last_cpx is not null) {
 				// The first and last control points cannot be removed, so also forbid dragging them away.
@@ -275,69 +351,6 @@ public sealed class CurvesDialog : Gtk.Dialog
 				AddControlPoint (p);
 			else
 				last_cpx = null;
-
-			InvalidateDrawing ();
-		}
-	}
-
-	private Gtk.GestureClick CreateCurvesClickController ()
-	{
-		Gtk.GestureClick result = Gtk.GestureClick.New ();
-		result.SetButton (0); // Handle all buttons
-		result.OnPressed += HandleDrawingButtonPressEvent;
-		return result;
-
-		// Handlers
-
-		void HandleDrawingButtonPressEvent (
-			Gtk.GestureClick controller,
-			Gtk.GestureClick.PressedSignalArgs args)
-		{
-			PointI pos = new (
-				X: (int) args.X,
-				Y: (int) args.Y);
-
-			if (controller.GetCurrentMouseButton () == MouseButton.Left) {
-
-				orig_cps.Clear ();
-
-				foreach (var controlPoints in GetActiveControlPoints ())
-					orig_cps.UnionWith (controlPoints.Keys);
-
-				if (SnapToControlPointProximity (GetActiveControlPoints (), ref pos))
-					orig_cps.Remove (pos.X); // Allow dragging the snapped control point.
-
-				AddControlPoint (pos);
-			}
-
-			if (controller.GetCurrentMouseButton () != MouseButton.Right) {
-				InvalidateDrawing ();
-				return;
-			}
-
-			// user pressed right button
-			foreach (var controlPoints in GetActiveControlPoints ()) {
-
-				for (int i = 0; i < controlPoints.Count; i++) {
-
-					PointI cp = new (
-						X: controlPoints.Keys[i],
-						Y: SIZE - 1 - controlPoints.Values[i]);
-
-					//we cannot allow user to remove first or last control point
-
-					if (cp.X == 0 && cp.Y == SIZE - 1)
-						continue;
-
-					if (cp.X == SIZE - 1 && cp.Y == 0)
-						continue;
-
-					if (CheckControlPointProximity (cp, pos)) {
-						controlPoints.RemoveAt (i);
-						break;
-					}
-				}
-			}
 
 			InvalidateDrawing ();
 		}
@@ -377,7 +390,7 @@ public sealed class CurvesDialog : Gtk.Dialog
 
 		EffectData.ControlPoints = ControlPoints;
 		EffectData.Mode = Mode;
-		EffectData.FirePropertyChanged (propertyName);
+		on_changed (propertyName);
 	}
 
 	private void ResetControlPoints ()
@@ -398,7 +411,7 @@ public sealed class CurvesDialog : Gtk.Dialog
 		for (int i = 0; i < channels; i++) {
 			result[i] = new () {
 				{ 0, 0 },
-				{ SIZE - 1, SIZE - 1 }
+				{ SIZE - 1, SIZE - 1 },
 			};
 		}
 
@@ -440,36 +453,36 @@ public sealed class CurvesDialog : Gtk.Dialog
 
 	//cpx, cpyx - control point's x and y coordinates
 	private static bool CheckControlPointProximity (PointI cp, PointI pos)
-		=> Math.Sqrt (Math.Pow (cp.X - pos.X, 2) + Math.Pow (cp.Y - pos.Y, 2)) < RADIUS;
+		=> Mathematics.Magnitude<double> (cp.X - pos.X, cp.Y - pos.Y) < RADIUS;
 
 	private IEnumerator<ControlPointDrawingInfo> GetDrawingInfos ()
 	{
 		if (Mode == ColorTransferMode.Luminosity) {
-			curves_drawing.GetStyleContext ().GetColor (out var fg_color);
+			curves_drawing.GetStyleContext ().GetColor (out Gdk.RGBA fg_color);
 			yield return new ControlPointDrawingInfo (
-				Color: fg_color,
+				Color: fg_color.ToCairoColor (),
 				IsActive: true);
 			yield break;
 		}
 
-		yield return new ControlPointDrawingInfo (
+		yield return new (
 			Color: new Color (0.9, 0, 0),
 			IsActive: check_red.Active);
 
-		yield return new ControlPointDrawingInfo (
+		yield return new (
 			Color: new Color (0, 0.9, 0),
 			IsActive: check_green.Active);
 
-		yield return new ControlPointDrawingInfo (
+		yield return new (
 			Color: new Color (0, 0, 0.9),
 			IsActive: check_blue.Active);
 	}
 
 	private void HandleDrawingDrawnEvent (Context g)
 	{
-		curves_drawing.GetStyleContext ().GetColor (out var fg_color);
+		curves_drawing.GetStyleContext ().GetColor (out Gdk.RGBA fg_color);
 
-		g.SetSourceColor (fg_color);
+		g.SetSourceColor (fg_color.ToCairoColor ());
 
 		DrawBorder (g);
 		DrawPointerCross (g);
@@ -524,7 +537,7 @@ public sealed class CurvesDialog : Gtk.Dialog
 
 				int points = controlPoints.Count;
 
-				SplineInterpolator interpolator = new ();
+				SplineInterpolator<double> interpolator = new ();
 
 				IList<int> xa = controlPoints.Keys;
 				IList<int> ya = controlPoints.Values;

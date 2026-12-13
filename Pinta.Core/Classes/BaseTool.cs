@@ -44,12 +44,6 @@ public abstract class BaseTool
 
 	public const int DEFAULT_BRUSH_WIDTH = 2;
 
-	private string ANTIALIAS_SETTING
-		=> $"{GetType ().Name.ToLowerInvariant ()}-antialias";
-
-	private string ALPHABLEND_SETTING
-		=> $"{GetType ().Name.ToLowerInvariant ()}-alpha-blend";
-
 	protected BaseTool (IServiceProvider services)
 	{
 		Resources = services.GetService<IResourceService> ();
@@ -62,10 +56,10 @@ public abstract class BaseTool
 
 		// Update cursor when active document changes
 		workspace.ActiveDocumentChanged += (_, _) => {
-			if (tools.CurrentTool == this)
+			if (IsActiveTool ()) {
 				SetCursor (DefaultCursor);
+			}
 		};
-
 		// Give tools a chance to save their settings on application quit
 		Settings.SaveSettingsBeforeQuit += (_, _)
 			=> OnSaveSettings (Settings);
@@ -98,11 +92,13 @@ public abstract class BaseTool
 	/// </summary>
 	public Cursor? CurrentCursor { get; private set; }
 
+
 	/// <summary>
-	/// Specifies whether this application needs to update this tool's
-	/// cursor after a zoom operation.
+	/// Specifies whether the tool manipulates selections.
+	/// This controls whether the selection is drawn with a filled color, rather than only
+	/// showing the selection outline.
 	/// </summary>
-	public virtual bool CursorChangesOnZoom
+	public virtual bool IsSelectionTool
 		=> false;
 
 	/// <summary>
@@ -299,9 +295,10 @@ public abstract class BaseTool
 	protected virtual void OnSaveSettings (ISettingsService settings)
 	{
 		if (alphablending_button is not null)
-			settings.PutSetting (ALPHABLEND_SETTING, alphablending_button.SelectedIndex);
+			settings.PutSetting (SettingNames.ToolAlphaBlend (this), alphablending_button.SelectedIndex);
+
 		if (antialiasing_button is not null)
-			settings.PutSetting (ANTIALIAS_SETTING, antialiasing_button.SelectedIndex);
+			settings.PutSetting (SettingNames.ToolAntialias (this), antialiasing_button.SelectedIndex);
 	}
 
 	/// <summary>
@@ -324,25 +321,29 @@ public abstract class BaseTool
 			workspace.ActiveWorkspace.Canvas.Cursor = cursor;
 	}
 
+	protected bool IsActiveTool ()
+	{
+		return tools.CurrentTool == this;
+	}
+
 	#region Toolbar
-	private ToolBoxButton? tool_item;
 	private ToolBarDropDownButton? antialiasing_button;
 	private ToolBarDropDownButton? alphablending_button;
 	private Separator? separator;
 
-	public virtual ToolBoxButton ToolItem => tool_item ??= CreateToolButton ();
-
 	private Separator Separator => separator ??= GtkExtensions.CreateToolBarSeparator ();
 
-	private ToolBarDropDownButton AlphaBlendingDropDown {
+	protected ToolBarDropDownButton AlphaBlendingDropDown {
 		get {
 			if (alphablending_button is null) {
-				alphablending_button = new ToolBarDropDownButton ();
+				alphablending_button = ToolBarDropDownButton.New ();
 
 				alphablending_button.AddItem (Translations.GetString ("Normal Blending"), Pinta.Resources.Icons.BlendingNormal, true);
 				alphablending_button.AddItem (Translations.GetString ("Overwrite"), Pinta.Resources.Icons.BlendingOverwrite, false);
 
-				alphablending_button.SelectedIndex = Settings.GetSetting (ALPHABLEND_SETTING, 0);
+				alphablending_button.SelectedIndex = Settings.GetSetting (
+					SettingNames.ToolAlphaBlend (this),
+					0);
 			}
 
 			return alphablending_button;
@@ -352,12 +353,14 @@ public abstract class BaseTool
 	private ToolBarDropDownButton AntialiasingDropDown {
 		get {
 			if (antialiasing_button is null) {
-				antialiasing_button = new ToolBarDropDownButton ();
+				antialiasing_button = ToolBarDropDownButton.New ();
 
 				antialiasing_button.AddItem (Translations.GetString ("Antialiasing On"), Pinta.Resources.Icons.AntiAliasingEnabled, true);
 				antialiasing_button.AddItem (Translations.GetString ("Antialiasing Off"), Pinta.Resources.Icons.AntiAliasingDisabled, false);
 
-				antialiasing_button.SelectedIndex = Settings.GetSetting (ANTIALIAS_SETTING, 0);
+				antialiasing_button.SelectedIndex = Settings.GetSetting (
+					SettingNames.ToolAntialias (this),
+					0);
 
 				antialiasing_button.SelectedItemChanged += (object? sender, EventArgs e) => {
 					OnAntialiasingChanged ();
@@ -367,9 +370,6 @@ public abstract class BaseTool
 			return antialiasing_button;
 		}
 	}
-
-	private ToolBoxButton CreateToolButton ()
-		=> new (this);
 
 	#endregion
 
